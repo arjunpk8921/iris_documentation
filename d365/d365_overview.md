@@ -182,3 +182,9 @@ connection:
 - **Endpoint options:** `cursor` (makes it `incremental` / `append_dedup`; omit for `full_refresh` / `overwrite`), `primary_key` (default `[id]`), `table` (overrides Snowflake/task name; default is `snake_case`), `entity` (only if `$metadata` name cannot be derived), `api_path` (default `v2.0`; custom APIs use `<publisher>/<group>/<version>`).
 - **What happens automatically on the next run:** `configure_streams()` adds the endpoint to the Airbyte source, `provision_connection` re-runs `$metadata` to discover its columns, updates/creates the group Airbyte connection, creates the `d365_<group>.<table>` sensor task, and writes the new table in `RAW_D365` (with `SELECT` granted to `DBT_ROLE`).
 - **One caveat:** If a custom API introduces a new `Microsoft.NAV.*` enum type, schema discovery will fail until you add a `TypesMap` entry (`target_type: string`) in `airbyte/d365_bc_dynamic_manifest.yaml`.
+
+---
+
+### Open Question for Lead
+
+- When a custom Business Central API adds a new `Microsoft.NAV.*` enum type, should we keep adding it manually in `airbyte/d365_bc_dynamic_manifest.yaml` or auto-map new `Microsoft.NAV.*` enums to `string` during `provision_connection`?
