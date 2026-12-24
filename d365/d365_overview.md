@@ -132,34 +132,27 @@ Runs after all 3 sensors finish (`trigger_rule="all_done"`):
 
 ---
 
-### Script for Data Lead (Simple English, End-to-End)
+### Script for Data Lead (Tight, Simple English, Full Detail)
 
-> "Here is how the D365 Business Central ingestion works right now, from config to Snowflake.
+> "Here is the D365 Business Central pipeline end to end.
 >
-> **What we are asking Airbyte for (`d365.yml`):** Currently we ask for **3 actual Business Central data tables**, split into **2 groups (2 Airbyte jobs)**, starting from `2025-12-01T00:00:00Z`:
-> - **`master` group** (full refresh / `overwrite` every day): **`companies`** (the list of legal entities/companies in Business Central) and **`dimensions`** (the actual business/accounting reporting tags — like store, department, region, or cost center — not the technical schema metadata).
-> - **`gl` group** (incremental / `append_dedup` by `id`): **`generalLedgerEntries`** (the accounting ledger transactions for each company, pulling only new/changed rows using `lastModifiedDateTime`).
-> - We also set **`schedules_dbt: false`** so no dbt DAG waits on D365 yet (since no dbt models read `RAW_D365` yet).
+> **Config (`d365.yml`):** We request 3 actual Business Central tables in 2 groups, starting from `2025-12-01T00:00:00Z`. We split them by size and sync mode: **`master`** holds small, full-refresh (`overwrite`) reference data — **`companies`** (legal entities) and **`dimensions`** (business reporting tags like store/department, not technical schema metadata) — while **`gl`** isolates the high-volume incremental (`append_dedup`) **`generalLedgerEntries`** table so a slow or failing ledger load never blocks master data. Airflow merges `d365.yml` with the `banjos_d365_to_snowflake` Variable and builds one daily DAG (`banjos_d365_to_snowflake_daily_ingestion`, `03:30` `Australia/Sydney`). `schedules_dbt: false` keeps dbt from waiting on it yet.
 >
-> Airflow merges `d365.yml` with the `banjos_d365_to_snowflake` Variable (environment, `start_date`, Snowflake `RAW_D365`, `definition_name: d365_source_dev`, and `grant_select_to_roles: [DBT_ROLE]`) and generates one daily DAG: `banjos_d365_to_snowflake_daily_ingestion`, running at `03:30` `Australia/Sydney`.
+> **Task 1 — `provision_connection`:** Reads secrets (`/opt/airflow/secrets/dev.json` in `dev`, AWS Secrets Manager `iris-stg-airflow-mMKiJM` in `stage`/`prod`), validates config, and auto-uploads `airbyte/d365_bc_dynamic_manifest.yaml` via Airbyte's `declarative_sources` API (`d365_source_dev`, no manual Builder UI step). It creates/updates the source and Snowflake destination (`IRIS_BANJOS_DEV_DB.RAW_D365`), runs an OAuth health check on `companies`, calls **`$metadata`** (the XML column/type blueprint) **once** for the environment only if a connection is new or a table was added, and creates/updates two manual Airbyte connections (`master` and `gl`).
 >
-> **Task 1 is `provision_connection`:** It reads secrets at runtime — from `/opt/airflow/secrets/dev.json` in `dev`, or AWS Secrets Manager in `stage`/`prod` (`iris-stg-airflow-mMKiJM`). It validates the D365 config and `start_date`, then automatically uploads or updates `airbyte/d365_bc_dynamic_manifest.yaml` in Airbyte via the `declarative_sources` API (`d365_source_dev`), so there is no manual Builder UI import step anymore. It creates or updates the Airbyte source and Snowflake destination (`IRIS_BANJOS_DEV_DB.RAW_D365`), runs a quick `companies` health check using OAuth client credentials from Microsoft Entra ID, and calls **`$metadata`** (the technical XML column/type blueprint) once for the whole environment — only if a group connection is missing or a new table was added. Then it creates or updates two manual Airbyte connections, one for `master` and one for `gl`, and passes their IDs to XCom.
+> **Task 2 — `d365_master.sync` & `d365_gl.sync` (parallel, `async=True`):**
+> - **`master`** fetches `companies` → overwrites `RAW_D365.COMPANIES` → then loops per `company_id` (max 2 concurrent) for `dimensions` → overwrites `RAW_D365.DIMENSIONS`.
+> - **`gl`** fetches `companies` for IDs only (doesn't write it) → fetches `generalLedgerEntries` per company with `$filter=lastModifiedDateTime gt <cursor_or_start_date>` and `@odata.nextLink` pagination → appends & dedupes by `id` into `RAW_D365.GENERAL_LEDGER_ENTRIES`. (`SEED_CURSOR = False` keeps cursors per-company inside Airbyte state.)
 >
-> **Task 2 starts both groups in parallel** (`d365_master.sync` and `d365_gl.sync`) with `asynchronous=True`, so they trigger Airbyte and return their `job_id` right away without blocking Airflow workers:
-> - **`d365_master.sync`** authenticates via OAuth, fetches `GET /api/v2.0/companies`, unpacks the `value` array into one row per company, and overwrites `RAW_D365.COMPANIES`. Then for each `company_id` (max 2 concurrent requests), it fetches `GET /api/v2.0/companies(<id>)/dimensions`, unpacks `value`, and overwrites `RAW_D365.DIMENSIONS`.
-> - **`d365_gl.sync`** fetches `companies` internally just for the `company_id`s (without writing `COMPANIES`), then for each company fetches `generalLedgerEntries` filtered by `lastModifiedDateTime gt <last_cursor_or_start_date>`, follows `@odata.nextLink` for pagination, and appends/deduplicates by `id` into `RAW_D365.GENERAL_LEDGER_ENTRIES`. Cursor seeding from Snowflake is intentionally off (`SEED_CURSOR = False`) so cursors stay isolated per company inside Airbyte state.
+> **Task 3 — Table sensors** (`d365_master.companies`, `d365_master.dimensions`, `d365_gl.general_ledger_entries`): reschedule every 60s, check job status then stream status, turn green as soon as their table completes, or fail immediately if the job ends without it.
 >
-> **Task 3 is three table sensors** — `d365_master.companies`, `d365_master.dimensions`, and `d365_gl.general_ledger_entries` — running in `reschedule` mode every 60 seconds. Each checks the Airbyte job status first and then the stream status from Airbyte's internal API. Each turns green the moment its own table hits `COMPLETE`, or fails immediately if the job ends without completing that table.
+> **Task 4 — `grant_select_to_roles` (`all_done`):** re-grants `USAGE` on `RAW_D365` and `SELECT` on all tables to `DBT_ROLE` (since `overwrite` drops grants).
 >
-> **Task 4 is `grant_select_to_roles`:** It runs with `trigger_rule=all_done` after the sensors, connects to Snowflake as `AIRBYTE_USER` / `AIRBYTE_ROLE`, and re-grants `USAGE` on `RAW_D365` and `SELECT` on all synced tables to `DBT_ROLE` — because `overwrite` syncs replace tables and drop prior grants.
+> **Task 5 — `publish_ingestion_asset`:** emits the Airflow asset event without triggering dbt yet.
 >
-> **Task 5 is `publish_ingestion_asset`:** It emits the Airflow asset event `iris://banjos/ingestion/d365_to_snowflake_daily`, with no dbt DAG waiting on it yet.
+> **Adding future endpoints (YAML only):** Put small full-refresh tables (`vendors`, `customers`, `accounts`) under `master` to join that TaskGroup; put large incremental tables (`salesInvoices`, `purchaseInvoices`) under a new domain group (e.g. `sales`) to get their own TaskGroup, Airbyte connection, and parallel job — or add `refresh_frequency` to give a group its own DAG schedule. Next run handles `$metadata`, tasks, and Snowflake tables automatically.
 >
-> **Adding a new endpoint later (YAML edit only):** If you want a new Business Central table (like `vendors`, `customers`, `accounts`, `salesInvoices`, or `purchaseInvoices`), we just add one line under `connection.groups` in `d365.yml` — no Python or Airbyte UI changes needed. On the next run, Airflow automatically registers it in the Airbyte source, re-runs `$metadata` to learn its columns, updates the group connection, and creates the new sensor task and Snowflake table.
->
-> **Where we stand on `D365-dev`:** Rebased onto latest `origin/production` (`dd135b5`) — neither `D365` nor `origin/production` was touched. We resolved all conflicts, aligned it with production's `schedules_dbt`, enabled automatic `grant_select_to_roles`, replaced the manual Airbyte Builder import with automatic `declarative_manifest()` provisioning, fixed the `_dev` source naming check, and all 217 unit tests pass.
->
-> **Two quick checks before dev testing:** First, confirm the D365 Entra ID credentials (`D365_TENANT_ID`, `D365_CLIENT_ID`, `D365_CLIENT_SECRET`) are in AWS Secrets Manager or local `dev.json`. Second, verify Airbyte's `declarative_sources` API accepts `d365_bc_dynamic_manifest.yaml` with `dynamic_streams` and replaces the old Dec 1 single-row envelope tables (`{@ODATA.CONTEXT, VALUE}`) with proper flattened rows."
+> **Status on `D365-dev`:** Rebased cleanly onto `origin/production` (`dd135b5`), aligned with `schedules_dbt`, `grant_select_to_roles`, automatic `declarative_manifest()`, and `_dev` naming — all 217 unit tests pass. Before dev testing: confirm D365 Entra ID keys (`D365_TENANT_ID`, `D365_CLIENT_ID`, `D365_CLIENT_SECRET`) are in secrets, and verify Airbyte's `declarative_sources` API accepts `dynamic_streams` and replaces the old Dec 1 single-row envelope tables with flattened rows."
 
 ---
 
