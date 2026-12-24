@@ -77,3 +77,13 @@ Runs after all 3 sensors finish (`trigger_rule="all_done"`):
 
 - Empty task that emits the Airflow asset event `iris://banjos/ingestion/d365_to_snowflake_daily`.
 - Because `schedules_dbt: false` is set in `d365.yml`, **no dbt DAG waits on it yet**.
+
+---
+
+### Quick 2-Minute Summary (One-Liners)
+
+- **DAG (`banjos_d365_to_snowflake_daily_ingestion`):** Runs daily at `03:30` (`Australia/Sydney`) to pull Business Central (Wiise) data into `RAW_D365` in Snowflake, without blocking dbt (`schedules_dbt: false`).
+- **Group `d365_master`:** Runs one Airbyte job that refreshes `COMPANIES` and per-company `DIMENSIONS` in full every day (`overwrite`).
+- **Group `d365_gl`:** Runs a separate Airbyte job in parallel that pulls only new/changed `GENERAL_LEDGER_ENTRIES` per company since the last saved timestamp (`append_dedup` by `id`).
+- **Overall flow:** `provision_connection` sets up the connector & connections → both group jobs start in parallel → one sensor per table watches it finish → `grant_select_to_roles` restores `DBT_ROLE` access → `publish_ingestion_asset` marks the run done.
+- **What we've done so far on `D365-dev`:** Rebased cleanly onto latest `origin/production` (`dd135b5`), switched to production's `schedules_dbt`, enabled automatic `grant_select_to_roles`, replaced the manual Airbyte Builder import with automatic `declarative_manifest()` provisioning (`d365_source_dev`), fixed the Airbyte env naming check, and got all 217 unit tests passing — ready to test in dev once D365 credentials are available.
