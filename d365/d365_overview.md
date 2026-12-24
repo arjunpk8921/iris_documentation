@@ -187,4 +187,4 @@ connection:
 
 ### Open Question for Lead
 
-- When a custom Business Central API adds a new `Microsoft.NAV.*` enum type, should we keep adding it manually in `airbyte/d365_bc_dynamic_manifest.yaml` or auto-map new `Microsoft.NAV.*` enums to `string` during `provision_connection`?
+- When a custom Business Central API adds a new `Microsoft.NAV.*` enum type, should we keep adding it manually in `airbyte/d365_bc_dynamic_manifest.yaml` or auto-map new `Microsoft.NAV.*` enums to `string` during `provision_connection`? *(Note: auto-mapping would only apply to `Microsoft.NAV.*` enums — unknown non-string `Edm.*` types should still fail so nothing is saved with the wrong data type.)*
