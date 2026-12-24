@@ -4,6 +4,58 @@
 
 *(One small note: when Airbyte checks that your credentials work, the manifest's `check` rule briefly pings `companies` as a connection test. Then actual data syncing starts with `companies`.)*
 
+```mermaid
+flowchart TD
+    subgraph CFG["Before DAG Runs"]
+        YML["d365.yml (groups & endpoints)"]
+        VAR["Airflow Variable: banjos_d365_to_snowflake"]
+        DAG["Daily DAG: banjos_d365_to_snowflake_daily_ingestion"]
+        YML --> DAG
+        VAR --> DAG
+    end
+
+    T1["Task 1: provision_connection (secrets, manifest, source, dest, $metadata if needed, connections)"]
+    DAG --> T1
+
+    subgraph MASTER["TaskGroup: d365_master (overwrite)"]
+        MSYNC["Task 2a: d365_master.sync (async Airbyte job)"]
+        MC["Task 3a: d365_master.companies (sensor)"]
+        MD["Task 3b: d365_master.dimensions (sensor)"]
+        MSYNC --> MC
+        MSYNC --> MD
+    end
+
+    subgraph GL["TaskGroup: d365_gl (append_dedup by id)"]
+        GSYNC["Task 2b: d365_gl.sync (async Airbyte job)"]
+        GGL["Task 3c: d365_gl.general_ledger_entries (sensor)"]
+        GSYNC --> GGL
+    end
+
+    T1 --> MSYNC
+    T1 --> GSYNC
+
+    GRANT["Task 4: grant_select_to_roles (DBT_ROLE)"]
+    PUB["Task 5: publish_ingestion_asset (schedules_dbt: false)"]
+
+    MC --> GRANT
+    MD --> GRANT
+    GGL --> GRANT
+    MC --> PUB
+    MD --> PUB
+    GGL --> PUB
+    GRANT --> PUB
+
+    subgraph SF["Snowflake: IRIS_BANJOS_DEV_DB.RAW_D365"]
+        T_COMP["COMPANIES (overwrite)"]
+        T_DIM["DIMENSIONS (overwrite)"]
+        T_GL["GENERAL_LEDGER_ENTRIES (append_dedup)"]
+    end
+
+    MSYNC -. "Airbyte writes" .-> T_COMP
+    MSYNC -. "Airbyte writes" .-> T_DIM
+    GSYNC -. "Airbyte writes" .-> T_GL
+```
+
 Here is the **exact order** when `banjos_d365_to_snowflake_daily_ingestion` runs, step by step:
 
 ---
