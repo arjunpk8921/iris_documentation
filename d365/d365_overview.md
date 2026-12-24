@@ -188,3 +188,9 @@ connection:
 ### Open Question for Lead
 
 - When a custom Business Central API introduces a new `Microsoft.NAV.*` `<EnumType>` (dropdown text label), how would you prefer we handle it: keep adding it manually as `target_type: string` in `airbyte/d365_bc_dynamic_manifest.yaml`, or auto-read `<EnumType>` entries from `$metadata` and map missing ones to `string` during `provision_connection`? *(Unknown non-enum / `Edm.*` types would still fail loudly so nothing gets saved with the wrong column type.)*
+
+### Note for Lead (Aligned with Other REST API Configs)
+
+- In `banjos_d365_to_snowflake.yml`, updated two mismatches to match all 6 `banjos_rest_api_*_to_snowflake.yml` files:
+  - `destination.name`: `snowflake_destination_d365_stg` → `snowflake_destination_d365_dev`
+  - `destination.config.host`: `RGMJTZU-QE23832.snowflakecomputing.com` → `JEZRWJE-QE23832.snowflakecomputing.com`
