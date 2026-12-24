@@ -80,10 +80,14 @@ Runs after all 3 sensors finish (`trigger_rule="all_done"`):
 
 ---
 
-### Quick 2-Minute Summary (One-Liners)
+### Quick 2-Minute Summary (`d365.yml` → Snowflake, ordered by Airflow task)
 
-- **DAG (`banjos_d365_to_snowflake_daily_ingestion`):** Runs daily at `03:30` (`Australia/Sydney`) to pull Business Central (Wiise) data into `RAW_D365` in Snowflake, without blocking dbt (`schedules_dbt: false`).
-- **Group `d365_master`:** Runs one Airbyte job that refreshes `COMPANIES` and per-company `DIMENSIONS` in full every day (`overwrite`).
-- **Group `d365_gl`:** Runs a separate Airbyte job in parallel that pulls only new/changed `GENERAL_LEDGER_ENTRIES` per company since the last saved timestamp (`append_dedup` by `id`).
-- **Overall flow:** `provision_connection` sets up the connector & connections → both group jobs start in parallel → one sensor per table watches it finish → `grant_select_to_roles` restores `DBT_ROLE` access → `publish_ingestion_asset` marks the run done.
-- **What we've done so far on `D365-dev`:** Rebased cleanly onto latest `origin/production` (`dd135b5`), switched to production's `schedules_dbt`, enabled automatic `grant_select_to_roles`, replaced the manual Airbyte Builder import with automatic `declarative_manifest()` provisioning (`d365_source_dev`), fixed the Airbyte env naming check, and got all 217 unit tests passing — ready to test in dev once D365 credentials are available.
+- **Before the DAG runs (`d365.yml` + Airflow Variable):** Airflow reads the groups/endpoints from `d365.yml`, merges connection details from `banjos_d365_to_snowflake`, and builds one daily DAG (`banjos_d365_to_snowflake_daily_ingestion`, `03:30` `Australia/Sydney`).
+- **Task 1 — `provision_connection`:** Reads secrets, uploads `d365_bc_dynamic_manifest.yaml` automatically to Airbyte (`d365_source_dev`), creates/updates the source & Snowflake destination (`RAW_D365`), runs `$metadata` schema discovery once if a connection is new or changed, and creates one Airbyte connection per group (`master` and `gl`).
+- **Task 2 — `d365_master.sync` & `d365_gl.sync` (parallel):**
+  - **`d365_master.sync`:** Starts the `master` Airbyte job — fetches `companies`, writes `RAW_D365.COMPANIES`, then fetches `dimensions` for each company and writes `RAW_D365.DIMENSIONS` (full `overwrite`).
+  - **`d365_gl.sync`:** Starts the `gl` Airbyte job — fetches `companies` internally for IDs only, then fetches new/changed `generalLedgerEntries` per company since the last saved timestamp and appends/deduplicates into `RAW_D365.GENERAL_LEDGER_ENTRIES` (`append_dedup` by `id`).
+- **Task 3 — Table sensors (`d365_master.companies`, `d365_master.dimensions`, `d365_gl.general_ledger_entries`):** Poll Airbyte every 60s and turn green as soon as each table finishes writing to Snowflake (failing immediately if the job ends without it).
+- **Task 4 — `grant_select_to_roles`:** Grants `USAGE` on `RAW_D365` and `SELECT` on the synced tables back to `DBT_ROLE` (because `overwrite` syncs replace tables and drop old grants).
+- **Task 5 — `publish_ingestion_asset`:** Marks the daily run complete without triggering dbt yet (`schedules_dbt: false`).
+- **Where `D365-dev` stands right now:** Rebased onto latest `origin/production` (`dd135b5`), aligned with `schedules_dbt`, `grant_select_to_roles`, and automatic `declarative_manifest()` provisioning (`d365_source_dev`), with all 217 unit tests passing — ready for dev testing once D365 credentials are configured.
