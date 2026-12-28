@@ -81,13 +81,28 @@ The repo already contains **Excel-uploaded** P&L and Balance Sheet facts from BT
 - For Saxby Group / company-owned stores, `fact_d365_pnl_month` and `fact_d365_balance_sheet_period` can **validate, replace, or sit alongside** the manual Excel submissions in `fact_profit_and_losses` and `fact_balance_sheet`.
 - Mapping 5-digit `account_number` values to the same report lines enables automated reconciliation of `cash`, `stock`, `debtors`, `creditors`, `gst_payable_net`, and `employee_entitlements`.
 
-### B. Store Identity — Extending `xref_store.sql`
-`models/intermediate/xref/xref_store.sql` already maps `TANDA`, `RECIPE_APP`, `GOOGLE_ADS`, `SUMMIT`, and `SAFETY_CULTURE` to BTIL `retail_store_id` using normalized names, confidence scores, and `xref_store_unmatched` monitoring.
+### B. Store Identity — `ENTITY` Is **NOT** a Retail Store List (Verified in Snowflake)
 
-**Recommended pattern:**
-- Add a `'D365'` branch in `xref_store` reading `dim_d365_dimension_value` where `dimension_code = 'ENTITY'`, matching `value_display_name` (e.g. `"Blackmans Bay Shopping Centre"`) via the existing `normalize_store_match_name` macro and `match_confidence` tiers.
-- This plugs D365 directly into `models/marts/dimensions/dim_store.sql` consistently with every other source.
-- Non-retail entities (head office, corporate, property, intercompany) should stay outside `dim_store` rather than forcing artificial matches.
+> [!IMPORTANT]
+> **Verified Finding (2026-12-28):** Querying `GENERAL_LEDGER_ENTRIES` showed only **10 distinct `ENTITY` values** covering **280,544 of 280,581 GL rows** (37 rows have no `ENTITY` tag). **`ENTITY` is a legal-entity / trust / property dimension — NOT a list of Banjo's retail stores.**
+
+| `ENTITY_CODE` | `ENTITY_NAME` | `GL_ROW_COUNT` | `MIN_POSTING_DATE` | `MAX_POSTING_DATE` | Likely Type |
+|---|---|---:|---|---|---|
+| `BAPL` | Banjo's Australia | 122,172 | 2025-09-30 | 2027-03-01 | Corporate / Franchisor |
+| `CORP` | Banjo's Corporation | 111,289 | 2025-07-01 | 2027-01-01 | Corporate |
+| `BRIV` | Banjo's Riverside | 21,800 | 2025-09-30 | 2026-12-24 | Possible company-owned store (verify) |
+| `MSFT` | M & S Saxby Family Trust | 19,553 | 2025-09-30 | 2027-05-01 | Family Trust |
+| `BBSC` | Blackmans Bay Shopping Centre | 3,064 | 2025-09-30 | 2027-04-01 | Property / Centre or store (verify) |
+| `BFIT` | BFIT Technology | 1,287 | 2025-09-30 | 2026-12-14 | Technology entity |
+| `BAYF` | Bayfield Property Trust | 1,022 | 2025-09-30 | 2027-01-01 | Property Trust |
+| `SFPL` | Saxby Family Pty Ltd | 179 | 2025-09-30 | 2026-12-15 | Holding / Family company |
+| `BFIN` | Banjo's Finance | 143 | 2025-09-30 | 2026-12-15 | Finance entity |
+| `BHUT` | Breadville Hobart Unit Trust | 35 | 2025-09-30 | 2026-09-30 | Unit Trust |
+
+**Implication:**
+- **Do NOT blindly map `ENTITY` into `xref_store` / `dim_store`.** Only `BRIV` (and possibly `BBSC`) might correspond to a retail store — confirm with Lead/Finance first.
+- **Next check:** Inspect **`DEPARTMENT`** and **`PROJECT`** inside `DIMENSIONSETLINES` to see whether retail store codes live in one of those dimensions instead.
+- If neither holds store codes, D365 is currently **corporate / legal-entity level** (not store-level), which fundamentally shapes how it relates to `dim_store`, POS, Tanda, `recipe_app`, and `google_ads`.
 
 ### C. Retail Sales & End-of-Day Reconciliation (`BTIL POS`)
 Relevant existing tables:
