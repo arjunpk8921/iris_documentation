@@ -23,7 +23,7 @@ Two accounting reports for **Saxby Group** (1 company in Business Central):
 |---|---|---|---|
 | Already in DAG (`master`) | `companies` | 1 | Saxby Group (full refresh / `overwrite`) |
 | Already in DAG (`master`) | `dimensions` | 4 | `DEPARTMENT`, `ENTITY`, `PROJECT`, `YEAR` (full refresh / `overwrite`) |
-| Already in DAG (`gl`) | `generalLedgerEntries` | 280,581 *(238,319 loaded from `2025-12-01`)* | Incremental on `lastModifiedDateTime` (`append_dedup` by `id`); moving `start_date` earlier to capture all rows |
+| Already in DAG (`gl`) | `generalLedgerEntries` | 280,581 *(238,319 loaded from `2025-12-01`)* | Incremental on `lastModifiedDateTime` (`append_dedup` by `id`); `start_date` updated to `2023-01-01T00:00:00Z` (commit `88be250`) |
 | Ready to add in Phase 2 | `accounts` | 903 | Chart of Accounts (5-digit code, name, category, type; full refresh) |
 | Ready to add in Phase 2 | `accountingPeriods` | 96 | Fiscal year and month boundaries for MTD/YTD (full refresh) |
 | Needs manifest update (Phase 2) | `generalLedgerEntries` with `$expand=dimensionSetLines` | same as GL | Adds `DEPARTMENT`, `ENTITY`, and `PROJECT` tags to each GL entry |
@@ -37,17 +37,13 @@ Two accounting reports for **Saxby Group** (1 company in Business Central):
 
 **Goal:** Prove the existing 3-table DAG (`companies`, `dimensions`, `generalLedgerEntries`) works end-to-end with automatic Airbyte provisioning and writes clean flattened rows to Snowflake.
 
-1. **Create the local secrets file** (never commit to git):
-   - Path: `/opt/airflow/secrets/dev.json`
-   - Keys needed:
-     - `D365_TENANT_ID`, `D365_CLIENT_ID`, `D365_CLIENT_SECRET` (from lead)
-     - `BANJOS_SNOWFLAKE_PRIVATE_KEY` (for `AIRBYTE_USER`)
-     - Airbyte OAuth credentials (same keys used in staging secret `iris-stg-airflow-mMKiJM`)
+1. **Confirm AWS Secrets Manager keys** *(dev now uses AWS Secrets Manager — no local `dev.json` needed)*:
+   - Secret: `arn:aws:secretsmanager:ap-southeast-2:039293892564:secret:iris-stg-airflow-mMKiJM`
+   - Verify exact key names match: `D365_TENANT_ID`, `D365_CLIENT_ID`, `D365_CLIENT_SECRET`, `BANJOS_SNOWFLAKE_PRIVATE_KEY`, and Airbyte OAuth credentials.
 2. **Set Airflow Variables in dev Airflow UI (`Admin → Variables`):**
-   - `iris_environment` = `dev` *(plain text, no comments)*
-   - `iris_dev_secrets` = `source: file` and `file: /opt/airflow/secrets/dev.json`
    - `banjos_d365_to_snowflake` = contents of `iris_ingestion_dags/config/airflow_variables/banjos_d365_to_snowflake.yml` (already aligned to `d365_source_dev`, `snowflake_destination_d365_dev`, and `JEZRWJE-QE23832.snowflakecomputing.com`)
-3. **Update `start_date` in `d365.yml`** to an earlier date *(exact date to be confirmed)* so all **280,581** GL rows are pulled instead of stopping at `2025-12-01` (238,319 rows; ~42,262 older rows missing).
+   - `iris_dev_secrets` = contents of `iris_ingestion_dags/config/airflow_variables/iris_dev_secrets.yml` (`source: aws`) — *only needed if `iris_environment` is set to `dev`; otherwise AWS is already the default.*
+3. **`start_date` updated (done):** Changed in `d365.yml` from `2025-12-01T00:00:00Z` to **`2023-01-01T00:00:00Z`** (commit `88be250`) to pull earlier GL history.
 4. **Clean up old dev prototype tables** in `IRIS_BANJOS_DEV_DB.RAW_D365`:
    - Drop/truncate the old Dec 1 single-row envelope tables (`{@ODATA.CONTEXT, VALUE}`) so the new sync writes clean flattened rows.
 5. **Trigger `banjos_d365_to_snowflake_daily_ingestion` manually** and verify:
@@ -111,4 +107,4 @@ Two accounting reports for **Saxby Group** (1 company in Business Central):
 
 - **Reconciliation tables (`trialBalances`, `balanceSheets`, `incomeStatements`):** Intentionally excluded from the DAG for now because the lead confirmed that data was shared separately.
 - **Custom `Microsoft.NAV.*` enums:** Open question for lead — keep adding new `<EnumType>` entries manually in `airbyte/d365_bc_dynamic_manifest.yaml` or auto-map them to `string` from `$metadata` (unknown `Edm.*` types should still fail loudly).
-- **Local secrets safety:** Keep `/opt/airflow/secrets/dev.json` outside git; `iris_dev_secrets` is only used when `iris_environment` is `dev` (never in `stage`/`prod`).
+- **Secrets in dev:** Dev now uses AWS Secrets Manager (`source: aws` in `iris_dev_secrets.yml`); the local `dev.json` lines remain commented out as an optional fallback.
