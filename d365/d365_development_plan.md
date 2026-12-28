@@ -444,3 +444,21 @@ iris_dbt_dags/dbt-stag/models/
 4. Create the 4 `dim_d365_*.sql` + 3 `fact_d365_*.sql` models + `models/d365_finance.yml` tests.
 5. Cross-check totals against the separate reconciliation data shared by the lead.
 6. Only in Phase 4 (when ready): plug in Finance's 5-digit account mapping (`report_row`), Budget source, FY2025 history, add `"d365": "RAW_D365"` to `DBT_SOURCE_SCHEMAS_JSON`, and flip `schedules_dbt: true` in `d365.yml`.
+
+---
+
+### Quick Update Message for Lead (Copy-Paste Ready)
+
+> "Hi, quick D365 update — all 5 available endpoints are now ingested and verified in `IRIS_BANJOS_DEV_DB.RAW_D365`:
+> - `COMPANIES` (1), `DIMENSIONS` (4), `ACCOUNTS` (903), `ACCOUNTING_PERIODS` (96) — full refresh
+> - `GENERAL_LEDGER_ENTRIES` (280,581 — 100% loaded) — incremental with `DIMENSIONSETLINES` backfilled (also gives us `valueDisplayName` directly, bypassing the `dimensionValues` 403 block!). I also flipped the one-time `general_ledger_entries_replay_history` flag back to `false`.
+>
+> **Two quick data notes:** `POSTINGDATE` starts at `2025-07-01` (so no FY2025 prior-year data in BC yet), and future-dated entries exist up to `2027-05-01` (so we'll filter `posting_date <= period_end_date`).
+>
+> **Next (Phase 3 dbt plan, matching Tanda / `recipe_app` naming):**
+> - **Stage (`stg_d365_*`):** clean 1-to-1 copies of all 5 tables (flagging `is_posting_account` so subtotal rows don't double-count).
+> - **Intermediate (`int_d365_*`):** build fiscal period windows (`LEAD()`), unpack `DIMENSIONSETLINES` JSON into `entity`/`department`/`project` codes + names, and join into one wide GL table.
+> - **Marts (`dim_d365_*` / `fact_d365_*`):** `dim_d365_company`, `dim_d365_account`, `dim_d365_accounting_period`, `dim_d365_dimension_value`, `fact_d365_gl_entry`, **`fact_d365_pnl_month`** (MTD/YTD actuals), and **`fact_d365_balance_sheet_period`** (cumulative balance up to `period_end_date`).
+> - Placeholders stay ready for Finance's 5-digit account mapping (`report_row`), Budget source, and FY2025 prior-year history whenever those arrive.
+>
+> Please let me know if this plan looks good before I start building the dbt models."
