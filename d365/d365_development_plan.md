@@ -124,6 +124,52 @@ Run these in Snowflake against `IRIS_BANJOS_DEV_DB.RAW_D365` after the DAG compl
    - `ACCOUNTING_PERIODS`: 96 rows
    - `GENERAL_LEDGER_ENTRIES`: ~280,581 rows with `dimensionSetLines` populated
 
+### Snowflake Verification Checklist & SQL (End of Phase 2)
+
+1. **Check all 5 tables exist & inspect row counts:**
+   ```sql
+   SHOW TABLES IN SCHEMA IRIS_BANJOS_DEV_DB.RAW_D365;
+
+   SELECT 'COMPANIES' AS table_name, COUNT(*) AS row_count FROM IRIS_BANJOS_DEV_DB.RAW_D365.COMPANIES
+   UNION ALL
+   SELECT 'DIMENSIONS', COUNT(*) FROM IRIS_BANJOS_DEV_DB.RAW_D365.DIMENSIONS
+   UNION ALL
+   SELECT 'ACCOUNTS', COUNT(*) FROM IRIS_BANJOS_DEV_DB.RAW_D365.ACCOUNTS
+   UNION ALL
+   SELECT 'ACCOUNTING_PERIODS', COUNT(*) FROM IRIS_BANJOS_DEV_DB.RAW_D365.ACCOUNTING_PERIODS
+   UNION ALL
+   SELECT 'GENERAL_LEDGER_ENTRIES', COUNT(*) FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+   ```
+   *(Expected: `COMPANIES` = `1`, `DIMENSIONS` = `4`, `ACCOUNTS` = `903`, `ACCOUNTING_PERIODS` = `96`, `GENERAL_LEDGER_ENTRIES` = `280,581`.)*
+
+2. **Check flattened columns on the 2 new tables (not old `{@ODATA.CONTEXT, VALUE}`):**
+   ```sql
+   SELECT * FROM IRIS_BANJOS_DEV_DB.RAW_D365.ACCOUNTS LIMIT 10;
+   SELECT * FROM IRIS_BANJOS_DEV_DB.RAW_D365.ACCOUNTING_PERIODS LIMIT 10;
+   ```
+
+3. **Check `DIMENSIONSETLINES` column on `GENERAL_LEDGER_ENTRIES`:**
+   ```sql
+   DESCRIBE TABLE IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+
+   SELECT
+     COUNT(*) AS total_rows,
+     COUNT_IF(DIMENSIONSETLINES IS NOT NULL) AS rows_with_dims
+   FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+
+   SELECT ID, POSTINGDATE, DIMENSIONSETLINES
+   FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES
+   WHERE DIMENSIONSETLINES IS NOT NULL
+   LIMIT 5;
+   ```
+   *(Note: if `rows_with_dims` is `0` or low because GL is incremental and already caught up to `2026-12-24`, trigger a one-time stream reset/refresh on `general_ledger_entries` in Airbyte to backfill `DIMENSIONSETLINES` for all `280,581` rows.)*
+
+4. **Confirm `DBT_ROLE` has `SELECT` grants on the 2 new tables:**
+   ```sql
+   SHOW GRANTS ON TABLE IRIS_BANJOS_DEV_DB.RAW_D365.ACCOUNTS;
+   SHOW GRANTS ON TABLE IRIS_BANJOS_DEV_DB.RAW_D365.ACCOUNTING_PERIODS;
+   ```
+
 ---
 
 ## Phase 3 — Validate & Build Actuals in Snowflake / dbt
