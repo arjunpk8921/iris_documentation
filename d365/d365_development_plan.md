@@ -201,3 +201,43 @@ Run these in Snowflake against `IRIS_BANJOS_DEV_DB.RAW_D365` after the DAG compl
 **Key Data Inferences for Lead / Phase 3:**
 1. **Only FY2026 onward is in Business Central:** `MIN(POSTINGDATE)` is **`2025-07-01`** (start of the Australian FY2026 financial year). There is **no prior-year (`FY2025`) GL data** in BC right now — confirm with Finance whether prior-year comparison numbers live in an older system or are not migrated yet.
 2. **Future-dated entries exist up to `2027-05-01`:** Today is `2026-12-28`, yet some GL rows already have a `POSTINGDATE` in **2027** (up to `2027-05-01`, e.g. scheduled/prepaid/recurring accounting entries). When calculating today's MTD / YTD / Balance Sheet totals in Phase 3, our SQL must filter `POSTINGDATE <= period_end` so those future entries are **not** counted in the current month or year.
+
+---
+
+## How to Add Future Endpoints & Choose Their TaskGroup
+
+All tables/endpoints live in **`iris_ingestion_dags/config/tenants/banjos/source/d365.yml`** (never in the Airflow Variable). No Python or Airbyte UI changes are needed for standard endpoints.
+
+```yaml
+connection:
+  schedules_dbt: false
+  groups:
+    master:
+      endpoints:
+        companies: {}
+        dimensions: {}
+        accounts: {}
+        accountingPeriods: {}
+        dimensionValues: {}                            # add once BC 403 permission is fixed
+    gl:
+      endpoints:
+        generalLedgerEntries: {cursor: lastModifiedDateTime, expand: dimensionSetLines}
+    sales:                                             # new TaskGroup: d365_sales
+      refresh_frequency: daily                         # optional (default: daily)
+      endpoints:
+        salesInvoices: {cursor: lastModifiedDateTime}  # incremental table
+```
+
+### Supported endpoint options
+- **`cursor`** — makes the table `incremental` + `append_dedup` (omit for `full_refresh` / `overwrite`).
+- **`primary_key`** — default `["id"]` (e.g. `[accountId]` for `trialBalances`).
+- **`table`** — overrides Snowflake table & Airflow task name (default: camelCase → `snake_case`).
+- **`entity`** — `$metadata` entity type name (only if the manifest cannot derive it).
+- **`api_path`** — default `v2.0`; custom APIs use `<publisher>/<group>/<version>`.
+- **`expand`** — OData `$expand` navigation properties (e.g. `dimensionSetLines`).
+
+### How to decide which TaskGroup it belongs in
+- **Put it under `master` (`d365_master`):** small, slow-changing reference/master tables loaded as `full_refresh` / `overwrite` (e.g. `accounts`, `accountingPeriods`, `dimensionValues`, `vendors`, `customers`). Fast and safe to refresh together.
+- **Put it under `gl` (`d365_gl`):** only GL ledger data (`generalLedgerEntries`).
+- **Create a NEW group key (e.g. `sales`, `purchasing`, `inventory`):** large transactional/fact tables loaded incrementally with `cursor` (e.g. `salesInvoices`, `purchaseInvoices`, `itemLedgerEntries`). Each group gets its own Airflow TaskGroup (`d365_<group>`), its own Airbyte connection, and its own parallel Airbyte job — so one slow or failing table never blocks the others.
+- **Need a different schedule?** Set `refresh_frequency: hourly` (or another configured cadence) on that group — Airflow splits it into its own DAG automatically.
