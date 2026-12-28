@@ -1,0 +1,31 @@
+# D365 Business Central — Clarifications Tracker
+
+Single tracker for open questions that need answers from the **Data Lead** (and escalate to **Banjo's Finance** if the Lead cannot confirm).
+
+When an item is answered, move its row from **Pending** to **Resolved** with the decision, owner, and date.
+
+---
+
+## Pending
+
+| ID | Topic | Question / Clarification Needed | Ask First | Escalate To | Needed For |
+|---|---|---|---|---|---|
+| `Q-01` | Account mapping (`report_row`) | Please share the mapping from 5-digit D365 account codes → executive P&L and Balance Sheet rows, and specify which income accounts count as **Sales** vs **Misc / Interest** (for `% of Sales`). | Lead | Finance | Phase 4 P&L & Balance Sheet |
+| `Q-02` | Budget source | `Budget` is not in the standard BC API `v2.0` entity sets. Which source should we ingest for MTD/YTD budget columns (custom BC API, OData web service, or Finance CSV/Excel)? | Lead | Finance | Phase 4 P&L (`mtd_budget`, `ytd_budget`) |
+| `Q-03` | FY2025 prior-year GL history | `MIN(POSTINGDATE)` in `GENERAL_LEDGER_ENTRIES` is `2025-07-01` (FY2026 only). Where do FY2025 prior-year comparison numbers live — an older system, pending migration to BC, or historical BTIL reports? | Lead | Finance | Phase 3 / 4 YoY & Prior Year columns |
+| `Q-04` | Future-dated GL entries (`2027-05-01`) | GL contains entries dated after today up to `2027-05-01`. Are these scheduled prepayments/depreciation/recurring journals, and is `posting_date <= period_end_date` the exact cutoff rule for both P&L and Balance Sheet? | Lead | Finance | Phase 3 `fact_d365_pnl_month` & `fact_d365_balance_sheet_period` |
+| `Q-05` | GL sign convention | Confirm expected display sign for `Income`, `Cost of Goods Sold`, `Expense`, `Assets`, `Liabilities`, and `Equity` (e.g., `debit - credit`, or multiply `Income` / `Liabilities` / `Equity` by `-1` so values display positive). | Lead | Finance | Phase 3 P&L & Balance Sheet |
+| `Q-06` | Company / store scope | `COMPANIES` returns 1 row (`Saxby Group`). Does D365 cover company-owned stores only, or all Banjo's franchisees? | Lead | Finance | Cross-source totals & `dim_store` joins |
+| `Q-07` | `ENTITY` → store mapping | Which `ENTITY` codes represent retail stores (1:1 with `dim_store`) vs non-store entities (head office, corporate, property, intercompany)? Does any `ENTITY` span multiple stores? | Lead | Finance | `xref_store` `'D365'` integration |
+| `Q-08` | `dimensionValues` (`403` permission) | `DIMENSIONSETLINES.valueDisplayName` already gives us human-readable names. Do we still need BC admin to unblock `dimensionValues`, or can we leave it out? | Lead | BC Admin | Phase 4 / `d365.yml` cleanup |
+| `Q-09` | Custom `Microsoft.NAV.*` enums | When a custom BC API introduces a new `<EnumType>`, should we keep adding `target_type: string` manually in `airbyte/d365_bc_dynamic_manifest.yaml`, or auto-map missing `<EnumType>` entries to `string` during `provision_connection`? *(Unknown `Edm.*` types still fail loudly.)* | Lead | — | Future custom BC APIs |
+| `Q-10` | Next BC API `v2.0` endpoints | After Phase 3 GL marts, which domain group should we add next (`master`: `vendors`/`customers`/`items`/`bankAccounts`, `purchasing`: `purchaseInvoices`, `sales`: `salesInvoices`, `inventory`: `itemLedgerEntries`)? | Lead | Finance | Post-Phase 3 roadmap |
+| `Q-11` | Relationship to BTIL Excel P&L/BS | Should `fact_d365_pnl_month` and `fact_d365_balance_sheet_period` sit alongside `fact_profit_and_losses` / `fact_balance_sheet`, or replace them for Saxby Group stores? | Lead | Finance | Marts & reporting layer |
+
+---
+
+## Resolved
+
+| ID | Topic | Question | Solution / Decision | Answered By | Date |
+|---|---|---|---|---|---|
+| — | — | *(Move clarified items here from Pending.)* | — | — | — |
