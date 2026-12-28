@@ -108,3 +108,23 @@ Two accounting reports for **Saxby Group** (1 company in Business Central):
 - **Reconciliation tables (`trialBalances`, `balanceSheets`, `incomeStatements`):** Intentionally excluded from the DAG for now because the lead confirmed that data was shared separately.
 - **Custom `Microsoft.NAV.*` enums:** Open question for lead — keep adding new `<EnumType>` entries manually in `airbyte/d365_bc_dynamic_manifest.yaml` or auto-map them to `string` from `$metadata` (unknown `Edm.*` types should still fail loudly).
 - **Secrets in dev:** Dev now uses AWS Secrets Manager (`source: aws` in `iris_dev_secrets.yml`); the local `dev.json` lines remain commented out as an optional fallback.
+
+---
+
+## First Dev Run Notes & Inferences (2026-12-28)
+
+1. **AWS Secrets Manager worked with zero local file needed:**
+   - Because `iris_environment` is not set to `dev` in Airflow UI, Airflow read `iris-stg-airflow-mMKiJM` from AWS Secrets Manager automatically.
+   - `iris_dev_secrets` was not even required in Airflow UI (and its repo template `iris_dev_secrets.yml` now defaults to `source: aws`).
+2. **Automatic Airbyte provisioning succeeded on the first run:**
+   - `provision_connection` turned green — confirming Airbyte's `declarative_sources` API accepted `airbyte/d365_bc_dynamic_manifest.yaml` (including `dynamic_streams`, CDK `7.27.0`), created `d365_source_dev`, created `snowflake_destination_d365_dev`, ran `$metadata` schema discovery, and created both manual group connections (`master` and `gl`) without any manual Builder UI step.
+3. **Both Airbyte sync jobs launched in parallel:**
+   - `d365_master.sync` and `d365_gl.sync` both turned green in a few seconds (`asynchronous=True`), meaning they started the jobs in Airbyte and handed back their `job_id`s right away.
+4. **What the blue `Up For Reschedule` status means (normal, NOT an error):**
+   - The Airbyte sync jobs keep running **in the background inside Airbyte**.
+   - The 3 table tasks (`d365_master.companies`, `d365_master.dimensions`, `d365_gl.general_ledger_entries`) are **`AirbyteStreamSensor`** tasks running in **`mode="reschedule"`** (`poke_interval = 60s`).
+   - Instead of holding an Airflow worker slot while waiting, each sensor wakes up for ~1 second to ask Airbyte if its table is `COMPLETE`. If it is still syncing, the sensor goes back to sleep (**`Up For Reschedule`**) to free the worker slot, and checks again 60 seconds later.
+   - The moment a table hits `COMPLETE` in Airbyte, its sensor turns **green** — and once all 3 finish, `grant_select_to_roles` and `publish_ingestion_asset` run automatically.
+   - If the Airbyte job finishes/fails/cancels without a table completing, that sensor fails immediately (`AirflowFailException`).
+5. **Pre-deploy safety check learned:**
+   - Before tagging `D365-dev` for staging, we checked the latest staging tag (`0.2.02-stg`, `736d3ee`) and found 11 newer `dbt`/`rpt` commits. Merging `0.2.02-stg` into `D365-dev` first (`4ac6c50`, 0 conflicts, 217/217 tests passing) prevented CI's `aws s3 sync --delete` from reverting those commits on staging.
