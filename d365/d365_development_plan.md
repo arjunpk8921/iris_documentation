@@ -287,3 +287,19 @@ connection:
 - **Put it under `gl` (`d365_gl`):** only GL ledger data (`generalLedgerEntries`).
 - **Create a NEW group key (e.g. `sales`, `purchasing`, `inventory`):** large transactional/fact tables loaded incrementally with `cursor` (e.g. `salesInvoices`, `purchaseInvoices`, `itemLedgerEntries`). Each group gets its own Airflow TaskGroup (`d365_<group>`), its own Airbyte connection, and its own parallel Airbyte job — so one slow or failing table never blocks the others.
 - **Need a different schedule?** Set `refresh_frequency: hourly` (or another configured cadence) on that group — Airflow splits it into its own DAG automatically.
+
+### Phase 2 Finding & Replay-History Design Decision (2026-12-28)
+
+- **`$expand=dimensionSetLines` worked on the first run:**
+  - Verified in Snowflake `RAW_D365.GENERAL_LEDGER_ENTRIES` — returns nested JSON including `code`, `displayName`, `valueCode`, and **`valueDisplayName`** (e.g. `"Blackmans Bay Shopping Centre"`).
+  - **Big bonus:** Because `valueDisplayName` is included directly inside `DIMENSIONSETLINES`, it **bypasses the `dimensionValues` `403` permission blocker** for reporting names.
+- **Why only 1 row had `DIMENSIONSETLINES` populated:**
+  - `generalLedgerEntries` is `incremental` (`append_dedup` on `id`). Once Airbyte saves a cursor (like `2026-12-24 01:05:40`), it ignores `start_date` and only pulls newly modified rows.
+- **Decision — how we will handle one-time backfills (matching `rest_api_tanda.yml`):**
+  - Do **not** touch `tasks/airbyte.py` (earlier generic `dag_run.conf.reset_streams` commit `518762c` was reverted cleanly in `5819f11`).
+  - Use a per-entity replay flag inside `banjos_d365_to_snowflake.yml` (`source.config`), read directly by `airbyte/d365_bc_dynamic_manifest.yaml`'s `incremental_sync` via `lookback_window` + `is_client_side_incremental: false`:
+    - Why `lookback_window` is needed even with `start_date`: `start_date` only applies on the very first run (when there is no saved cursor); `lookback_window` pulls the saved cursor backward to re-read older rows.
+    - When `false` (default): `lookback_window` = `PT0S` (normal fast incremental).
+    - When `true` (one-time backfill): `lookback_window` = `P5Y` (or `P100Y`) so Airbyte re-reads full history and `append_dedup` on `id` updates rows with zero duplicates.
+    - Remember to flip the flag back to `false` after the backfill run completes.
+  - Scope: per-entity (`gl_replay_history` / `<table_name>_replay_history`), not a global flag across all incremental streams.
