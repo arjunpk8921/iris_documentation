@@ -327,3 +327,9 @@ connection:
 2. Trigger `banjos_d365_to_snowflake_daily_ingestion` once and wait for `d365_gl.general_ledger_entries` to turn green.
 3. Verify `COUNT_IF(DIMENSIONSETLINES IS NOT NULL)` in `IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES`.
 4. Immediately set `general_ledger_entries_replay_history: false` back in `banjos_d365_to_snowflake` so tomorrow's daily run stays fast and incremental.
+
+### Phase 2 Verified & Completed (2026-12-28)
+
+- All 5 Snowflake tables verified with expected results (`COMPANIES`, `DIMENSIONS`, `ACCOUNTS`, `ACCOUNTING_PERIODS`, `GENERAL_LEDGER_ENTRIES` with `DIMENSIONSETLINES` backfilled via one-time `general_ledger_entries_replay_history: true`).
+- **`general_ledger_entries_replay_history` flipped back to `false`** in Airflow Variable `banjos_d365_to_snowflake` — daily runs are back to fast incremental.
+- **Note on backfill runtime:** The one-time `$expand=dimensionSetLines` replay took noticeably longer than Phase 1 because Business Central joins and returns nested dimension objects inside all `280,581` rows, and Snowflake `append_dedup` deduplicates the wider payloads against the existing table. Normal daily incremental runs will stay fast.
