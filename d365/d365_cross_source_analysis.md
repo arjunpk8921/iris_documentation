@@ -101,8 +101,11 @@ The repo already contains **Excel-uploaded** P&L and Balance Sheet facts from BT
 
 **Implication:**
 - **Do NOT blindly map `ENTITY` into `xref_store` / `dim_store`.** Only `BRIV` (and possibly `BBSC`) might correspond to a retail store — confirm with Lead/Finance first.
-- **Next check:** Inspect **`DEPARTMENT`** and **`PROJECT`** inside `DIMENSIONSETLINES` to see whether retail store codes live in one of those dimensions instead.
-- If neither holds store codes, D365 is currently **corporate / legal-entity level** (not store-level), which fundamentally shapes how it relates to `dim_store`, POS, Tanda, `recipe_app`, and `google_ads`.
+- **Verified `DEPARTMENT` finding (2026-12-28):** `DEPARTMENT` + `PROJECT` have **53 distinct rows** total (`64.2%` `DEPARTMENT` / `35.8%` `PROJECT`). **`DEPARTMENT` actually holds a MIX of:**
+  - **Real retail store names** (high GL volume): `CAMPBELL TOWN` (`27,415`), `SORELL` (`26,775`), `LAUNCESTON` (`26,697`), `HOBART` (`25,129`), `SALAMANCA` (`9,106`), etc.
+  - **Corporate / head office cost centres:** `ADMINISTRATION` (`22,970`), `IT` (`13,714`), `MARKETING` (`12,045`), `PROCUREMENT` (`7,155`), `INCOME` (`6,992`), `DIRECTORS` (`6,548`), `OPERATIONS` (`6,340`)
+  - **Properties / other businesses:** `GALLERIA` (`Salamanca Hotel`, `4,730`), `118 Liverpool St`, `216-220 New Town Rd, New Town Tas`
+- **What this means for `xref_store.sql`:** We **can** map the **store subset of `DEPARTMENT`** (and `ENTITY = 'BRIV'` if confirmed) to `dim_store.retail_store_id` via `xref_store` — while leaving corporate departments and properties cleanly outside `dim_store` (unmatched / classified as corporate or property). Always run the `DIM_STORE` comparison query on `DEPARTMENT` (not `ENTITY`) to verify exact 1:1 matches!
 
 ### C. Retail Sales & End-of-Day Reconciliation (`BTIL POS`)
 Relevant existing tables:
