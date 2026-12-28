@@ -336,101 +336,111 @@ connection:
 
 ---
 
-## Phase 3 Detailed Blueprint — Exact Transformations & Expected Tables
+## Phase 3 Detailed Blueprint (Matching Tanda & `recipe_app` Conventions)
 
-This explains **in plain English** how we turn our 5 raw Snowflake tables into the **P&L** and **Balance Sheet** tables your lead asked for.
-
-### 1. What We Start With (5 Raw Tables in `IRIS_BANJOS_DEV_DB.RAW_D365`)
-
-| Raw Table | Rows | What It Gives Us |
-|---|---|---|
-| `COMPANIES` | `1` | Company ID and name (`Saxby Group`) |
-| `DIMENSIONS` | `4` | Tag category names (`DEPARTMENT`, `ENTITY`, `PROJECT`, `YEAR`) |
-| `ACCOUNTS` | `903` | 5-digit account number, name, category (`Assets`, `Liabilities`, `Equity`, `Income`, `COGS`, `Expense`), and type (`Posting` vs `Begin-Total`) |
-| `ACCOUNTING_PERIODS` | `96` | Fiscal month/year start dates (tells us real MTD & YTD boundaries) |
-| `GENERAL_LEDGER_ENTRIES` | `280,581` | Every accounting transaction + `DIMENSIONSETLINES` JSON array containing `ENTITY`, `DEPARTMENT`, `PROJECT` codes **and names (`valueDisplayName`)** |
+This blueprint follows the **exact same folder names, file names, materializations, keys, and audit columns** already used by `tanda` and `recipe_app` inside `iris_dbt_dags/dbt-stag/`.
 
 ---
 
-### 2. Step-by-Step Transformations (3 Simple Layers)
+### 1. Where Every File Goes (Same Layout as Tanda & `recipe_app`)
 
-#### Layer 1 — Staging (clean each raw table 1-to-1)
+```text
+iris_dbt_dags/dbt-stag/models/
+├── stage/d365/
+│   ├── _sources.yml                         # Declares raw_d365 (5 Snowflake tables)
+│   ├── stg_d365_companies.sql               # Clean 1-to-1 copy of RAW_D365.COMPANIES
+│   ├── stg_d365_dimensions.sql              # Clean 1-to-1 copy of RAW_D365.DIMENSIONS
+│   ├── stg_d365_accounts.sql                # Clean 1-to-1 copy of RAW_D365.ACCOUNTS
+│   ├── stg_d365_accounting_periods.sql      # Clean 1-to-1 copy of RAW_D365.ACCOUNTING_PERIODS
+│   └── stg_d365_general_ledger_entries.sql  # Clean 1-to-1 copy of RAW_D365.GENERAL_LEDGER_ENTRIES
+├── intermediate/d365/
+│   ├── int_d365_accounting_periods.sql      # Adds period_start_date, period_end_date, fiscal_year
+│   ├── int_d365_gl_dimension_lines.sql      # Unpacks DIMENSIONSETLINES JSON (codes + display names)
+│   └── int_d365_gl_entries.sql              # Joins GL + accounts + periods + dimensions + company
+├── marts/
+│   ├── dimensions/
+│   │   ├── dim_d365_company.sql             # Saxby Group master dimension
+│   │   ├── dim_d365_account.sql             # Chart of Accounts (903 rows, flags Posting vs Begin-Total)
+│   │   ├── dim_d365_accounting_period.sql   # Fiscal calendar (96 periods)
+│   │   └── dim_d365_dimension_value.sql     # Distinct ENTITY / DEPARTMENT / PROJECT codes & names
+│   └── facts/
+│       ├── fact_d365_gl_entry.sql           # Every GL transaction enriched (280,581 rows)
+│       ├── fact_d365_pnl_month.sql          # P&L report table (MTD / YTD actuals, placeholders for Budget/PY)
+│       └── fact_d365_balance_sheet_period.sql # Balance Sheet running totals up to each period_end_date
+└── d365_finance.yml                         # Column docs + dbt tests (matches recipe_app.yml / tanda_staffing.yml)
+```
 
-1. **`stg_d365_companies`** — rename columns cleanly (`company_id`, `company_name`).
-2. **`stg_d365_accounts`** — rename columns (`account_id`, `account_number`, `account_name`, `account_category`, `account_type`).
-   - **Important:** keep a flag `is_posting_account = (account_type = 'Posting')` so we never double-count subtotal/heading rows (`Begin-Total`).
-3. **`stg_d365_accounting_periods`** — turn each period's `starting_date` into a clean date window:
-   - `period_start_date` = `starting_date`
-   - `period_end_date` = next period's `starting_date` minus 1 day (using SQL `LEAD()`)
-   - Assign `fiscal_year` (e.g. `FY2026` for `2025-07-01` → `2026-06-30`) and `period_number` (`1` to `12`).
-4. **`stg_d365_general_ledger_entries`** — clean column names and types (`gl_entry_id`, `account_number`, `posting_date`, `debit_amount`, `credit_amount`, `net_amount = debit_amount - credit_amount`, `description`, `dimension_set_lines`, `last_modified_at`).
-   - **Deduplication safety:** already deduped by `id` in Airbyte `append_dedup`, confirmed unique in Phase 1.
-5. **`stg_d365_gl_dimensions`** — unpack the nested `DIMENSIONSETLINES` JSON array using Snowflake's `LATERAL FLATTEN(input => dimension_set_lines)` and pivot into **1 clean row per `gl_entry_id`**:
-   - `entity_code` & `entity_name` (e.g. `BBSC` / `Blackmans Bay Shopping Centre`)
-   - `department_code` & `department_name`
-   - `project_code` & `project_name`
-   - `year_code` *(if present)*
-   - *(This works **without** `dimensionValues` because `valueDisplayName` is already inside `DIMENSIONSETLINES`!)*
-
-#### Layer 2 — Intermediate (join everything into 1 clean fact table)
-
-- **`int_d365_gl_enriched`** — **one row per GL transaction**, joining:
-  - `stg_d365_general_ledger_entries`
-  - `LEFT JOIN stg_d365_gl_dimensions` on `gl_entry_id`
-  - `LEFT JOIN stg_d365_accounts` on `account_number` (filter `is_posting_account = true` for financial totals)
-  - `LEFT JOIN stg_d365_accounting_periods` where `posting_date BETWEEN period_start_date AND period_end_date`
-  - `LEFT JOIN stg_d365_companies` on `company_id`
-- **Important date rule (from Phase 1):** keep a flag `is_future_entry = (posting_date > CURRENT_DATE())` — rows exist up to `2027-05-01`, so report tables **must** filter `posting_date <= period_end_date` so future-dated entries are never mixed into current-period totals.
-
-#### Layer 3 — Expected Output Tables After Phase 3
-
-##### Output Table 1: `mart_d365_pnl_monthly` (Profit & Loss — Actuals)
-- **What goes in:** `int_d365_gl_enriched` filtered to P&L categories (`Income`, `Cost of Goods Sold`, `Expense`) and `is_posting_account = true` and `posting_date <= period_end_date`.
-- **Grain (1 row per):** fiscal period × entity × department × project × account.
-- **How totals are calculated:**
-  - `mtd_actual` = `SUM(amount)` for that exact fiscal month (`period_start_date` → `period_end_date`).
-  - `ytd_actual` = running `SUM(mtd_actual)` from period 1 of that `fiscal_year` up to that period.
-  - `pct_of_sales` = `actual / total_sales_excl_misc_and_interest` *(once Finance confirms which exact 5-digit codes are Sales vs Misc/Interest)*.
-
-| Example Column | Example Value | Ready in Phase 3? |
-|---|---|---|
-| `fiscal_year` | `FY2026` | Yes |
-| `period_name` / `period_end_date` | `Dec 2026` / `2026-12-31` | Yes |
-| `entity_code` / `entity_name` | `BBSC` / `Blackmans Bay Shopping Centre` | Yes |
-| `department_code` / `department_name` | `DEPT01` / *(from `valueDisplayName`)* | Yes |
-| `project_code` / `project_name` | `PROJ01` / *(from `valueDisplayName`)* | Yes |
-| `account_number` / `account_name` | `40100` / `Sales Revenue` | Yes |
-| `account_category` | `Income` | Yes |
-| `report_row` *(P&L line, e.g. Revenue, COGS, Wages)* | *(maps from Finance sheet)* | **Waiting on Finance mapping** |
-| `mtd_actual` | `125,400.00` | Yes |
-| `ytd_actual` | `780,250.00` | Yes |
-| `mtd_prior_year` / `ytd_prior_year` | `NULL` *(no FY2025 in BC yet)* | **Waiting on FY2025 history** |
-| `mtd_budget` / `ytd_budget` | `NULL` *(no Budget in API v2.0)* | **Waiting on Budget source** |
-| `mtd_variance` / `ytd_variance` | *(computed once budget/prior year exist)* | **Phase 4** |
-
-##### Output Table 2: `mart_d365_balance_sheet` (Balance Sheet — Actuals)
-- **What goes in:** `int_d365_gl_enriched` filtered to Balance Sheet categories (`Assets`, `Liabilities`, `Equity`) and `is_posting_account = true`.
-- **Grain (1 row per):** period end date × entity × account *(and optionally department/project)*.
-- **How totals are calculated:**
-  - `balance_amount` = **cumulative running total** of all GL entries with `posting_date <= period_end_date` *(crucial: never includes future-dated rows after `period_end_date`)*.
-
-| Example Column | Example Value | Ready in Phase 3? |
-|---|---|---|
-| `fiscal_year` | `FY2026` | Yes |
-| `period_end_date` | `2026-12-31` | Yes |
-| `entity_code` / `entity_name` | `BBSC` / `Blackmans Bay Shopping Centre` | Yes |
-| `account_number` / `account_name` | `10100` / `Cash at Bank` | Yes |
-| `account_category` | `Assets` | Yes |
-| `report_row` *(BS line from Finance)* | *(maps from Finance sheet)* | **Waiting on Finance mapping** |
-| `current_period_balance` | `450,120.00` | Yes |
-| `prior_year_balance` | `NULL` *(no FY2025 in BC yet)* | **Waiting on FY2025 history** |
+*(Note: This repo uses **`dim_*`** and **`fact_*`** — never `mart_*`.)*
 
 ---
 
-### 3. What Changes in Phase 4 (Zero Rework Needed)
+### 2. Repo Conventions We Follow (Copied from Tanda & `recipe_app`)
 
-When the missing pieces arrive, we just **plug them into** these exact tables:
-1. **Finance 5-digit account mapping CSV** → `LEFT JOIN` to fill `report_row` (rolling multiple codes into EBITDA → EBIT → Profit After Tax → Retained Income).
-2. **Budget source** → `LEFT JOIN` to fill `mtd_budget`, `ytd_budget`, and variance columns.
-3. **FY2025 historical data** (if Finance provides it) → automatically fills `mtd_prior_year`, `ytd_prior_year`, and `prior_year_balance`.
-4. **Sign convention check:** Verify with Finance/reconciliation sheet whether Revenue/Liabilities/Equity should be flipped (`* -1`) so reports show positive numbers (in accounting GLs, credits are often negative!).
+1. **`_sources.yml` pattern (same as `models/stage/tanda/_sources.yml`):**
+   - Source name: `raw_d365`
+   - `database: "{{ env_var('SNOWFLAKE_SOURCE_DATABASE') }}"`
+   - `schema: "{{ fromjson(env_var('DBT_SOURCE_SCHEMAS_JSON'))['d365'] }}"` *(add `"d365": "RAW_D365"` to `DBT_SOURCE_SCHEMAS_JSON` when wiring into dbt DAGs)*
+   - `loaded_at_field: _airbyte_extracted_at`
+   - Freshness: `warn_after: {count: 30, period: hour}`, `error_after: {count: 48, period: hour}`
+   - Basic `not_null` test on `id`, `warn`-level `not_null` on `lastModifiedDateTime`
+2. **Surrogate keys & mart config (same as `dim_recipe_category.sql` / `fact_tanda_shift.sql`):**
+   - Key column named `<entity>_key` (e.g. `d365_company_key`, `d365_account_key`, `d365_gl_entry_key`, `d365_pnl_month_key`, `d365_balance_sheet_period_key`).
+   - Materialization: `incremental`, `incremental_strategy='merge'`, `unique_key='<entity>_key'`, `on_schema_change='fail'`.
+3. **Standard trailing audit columns on every dim & fact:**
+   - `source_extracted_at` (from `_airbyte_extracted_at`)
+   - `source_record_id` (from `_airbyte_raw_id`)
+   - `dbt_processed_at` (`current_timestamp()`)
+
+---
+
+### 3. Plain-English Layer-by-Layer Transformations
+
+#### Layer 1 — Stage (`models/stage/d365/`) — clean raw columns 1-to-1
+- **`stg_d365_companies`:** rename company ID and name; pass audit columns.
+- **`stg_d365_dimensions`:** rename `id`, `code`, `display_name` (`DEPARTMENT`, `ENTITY`, `PROJECT`, `YEAR`).
+- **`stg_d365_accounts`:** rename `account_id`, `account_number` (5-digit code), `account_name`, `account_category`, `account_type`; add `is_posting_account = (account_type = 'Posting')` so subtotal rows (`Begin-Total`) are never double-counted.
+- **`stg_d365_accounting_periods`:** clean `period_id`, `starting_date`, `name`, `new_fiscal_year`.
+- **`stg_d365_general_ledger_entries`:** clean `gl_entry_id`, `account_number`, `posting_date`, `debit_amount`, `credit_amount`, `net_amount = debit_amount - credit_amount`, `description`, `dimension_set_lines`, `last_modified_at`.
+  - *(Already deduplicated by `id` in Airbyte `append_dedup`, confirmed unique in Phase 1.)*
+
+#### Layer 2 — Intermediate (`models/intermediate/d365/`) — reshape & join
+- **`int_d365_accounting_periods`:**
+  - Uses `LEAD(starting_date) - 1 day` to build `[period_start_date, period_end_date]` for each fiscal month.
+  - Assigns `fiscal_year` (e.g. `FY2026` for `2025-07-01` → `2026-06-30`) and `period_number` (`1`–`12`).
+- **`int_d365_gl_dimension_lines`:**
+  - Uses Snowflake `LATERAL FLATTEN(input => dimension_set_lines)` to unpack each GL entry's JSON array.
+  - Pivots into **1 row per `gl_entry_id`** with `entity_code`, `entity_name`, `department_code`, `department_name`, `project_code`, `project_name`, `year_code`.
+  - *(Uses `valueDisplayName` directly — no dependency on blocked `dimensionValues`!)*
+- **`int_d365_gl_entries`:**
+  - **1 clean wide row per GL transaction**, joining `stg_d365_general_ledger_entries` + `int_d365_gl_dimension_lines` + `stg_d365_accounts` + `int_d365_accounting_periods` + `stg_d365_companies`.
+  - Adds `is_future_entry = (posting_date > current_date())` so future-dated entries (up to `2027-05-01`) are easy to exclude.
+
+#### Layer 3 — Marts (`models/marts/dimensions/` & `models/marts/facts/`)
+
+**Dimensions:**
+- **`dim_d365_company`** — 1 row (`Saxby Group`).
+- **`dim_d365_account`** — 903 rows (5-digit code, name, category, `is_posting_account`, plus `report_row` placeholder for Finance's mapping sheet).
+- **`dim_d365_accounting_period`** — 96 rows (fiscal year, period number, start/end dates).
+- **`dim_d365_dimension_value`** — distinct `(dimension_code, value_code, value_display_name)` extracted from `DIMENSIONSETLINES` (e.g. `ENTITY` / `BBSC` / `Blackmans Bay Shopping Centre`).
+
+**Facts:**
+- **`fact_d365_gl_entry`** — transaction-level GL fact (280,581 rows) with surrogate keys to all dims above, `posting_date`, `debit_amount`, `credit_amount`, `net_amount`, `is_future_entry`, and audit columns.
+- **`fact_d365_pnl_month`** — P&L report table (1 row per fiscal period × entity × department × project × account):
+  - Filters `account_category IN ('Income', 'Cost of Goods Sold', 'Expense')`, `is_posting_account = true`, and `posting_date <= period_end_date`.
+  - Ready now: `mtd_actual`, `ytd_actual`.
+  - Placeholders (`NULL` until Phase 4): `report_row`, `mtd_prior_year`, `ytd_prior_year` *(no FY2025 in BC yet)*, `mtd_budget`, `ytd_budget`, `variance`, `pct_of_sales`.
+- **`fact_d365_balance_sheet_period`** — Balance Sheet report table (1 row per period end date × entity × account):
+  - Filters `account_category IN ('Assets', 'Liabilities', 'Equity')` and `is_posting_account = true`.
+  - Ready now: `current_period_balance` = cumulative sum of all entries with **`posting_date <= period_end_date`** *(never mixes in future-dated 2027 rows)*.
+  - Placeholders (`NULL` until Phase 4): `report_row`, `prior_year_balance`.
+
+---
+
+### 4. Phase 3 Execution Steps
+
+1. Run quick exploratory SQL in Snowflake on the 5 `RAW_D365` tables to verify exact column names, `account_category` values, sign convention (debit vs credit), and `DIMENSIONSETLINES` keys (`ENTITY`, `DEPARTMENT`, `PROJECT`, `YEAR`).
+2. Create `models/stage/d365/_sources.yml` + the 5 `stg_d365_*.sql` models.
+3. Create the 3 `int_d365_*.sql` models (`periods`, `gl_dimension_lines`, `gl_entries`).
+4. Create the 4 `dim_d365_*.sql` + 3 `fact_d365_*.sql` models + `models/d365_finance.yml` tests.
+5. Cross-check totals against the separate reconciliation data shared by the lead.
+6. Only in Phase 4 (when ready): plug in Finance's 5-digit account mapping (`report_row`), Budget source, FY2025 history, add `"d365": "RAW_D365"` to `DBT_SOURCE_SCHEMAS_JSON`, and flip `schedules_dbt: true` in `d365.yml`.
