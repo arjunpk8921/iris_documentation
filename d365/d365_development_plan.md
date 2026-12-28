@@ -333,3 +333,104 @@ connection:
 - All 5 Snowflake tables verified with expected results (`COMPANIES`, `DIMENSIONS`, `ACCOUNTS`, `ACCOUNTING_PERIODS`, `GENERAL_LEDGER_ENTRIES` with `DIMENSIONSETLINES` backfilled via one-time `general_ledger_entries_replay_history: true`).
 - **`general_ledger_entries_replay_history` flipped back to `false`** in Airflow Variable `banjos_d365_to_snowflake` — daily runs are back to fast incremental.
 - **Note on backfill runtime:** The one-time `$expand=dimensionSetLines` replay took noticeably longer than Phase 1 because Business Central joins and returns nested dimension objects inside all `280,581` rows, and Snowflake `append_dedup` deduplicates the wider payloads against the existing table. Normal daily incremental runs will stay fast.
+
+---
+
+## Phase 3 Detailed Blueprint — Exact Transformations & Expected Tables
+
+This explains **in plain English** how we turn our 5 raw Snowflake tables into the **P&L** and **Balance Sheet** tables your lead asked for.
+
+### 1. What We Start With (5 Raw Tables in `IRIS_BANJOS_DEV_DB.RAW_D365`)
+
+| Raw Table | Rows | What It Gives Us |
+|---|---|---|
+| `COMPANIES` | `1` | Company ID and name (`Saxby Group`) |
+| `DIMENSIONS` | `4` | Tag category names (`DEPARTMENT`, `ENTITY`, `PROJECT`, `YEAR`) |
+| `ACCOUNTS` | `903` | 5-digit account number, name, category (`Assets`, `Liabilities`, `Equity`, `Income`, `COGS`, `Expense`), and type (`Posting` vs `Begin-Total`) |
+| `ACCOUNTING_PERIODS` | `96` | Fiscal month/year start dates (tells us real MTD & YTD boundaries) |
+| `GENERAL_LEDGER_ENTRIES` | `280,581` | Every accounting transaction + `DIMENSIONSETLINES` JSON array containing `ENTITY`, `DEPARTMENT`, `PROJECT` codes **and names (`valueDisplayName`)** |
+
+---
+
+### 2. Step-by-Step Transformations (3 Simple Layers)
+
+#### Layer 1 — Staging (clean each raw table 1-to-1)
+
+1. **`stg_d365_companies`** — rename columns cleanly (`company_id`, `company_name`).
+2. **`stg_d365_accounts`** — rename columns (`account_id`, `account_number`, `account_name`, `account_category`, `account_type`).
+   - **Important:** keep a flag `is_posting_account = (account_type = 'Posting')` so we never double-count subtotal/heading rows (`Begin-Total`).
+3. **`stg_d365_accounting_periods`** — turn each period's `starting_date` into a clean date window:
+   - `period_start_date` = `starting_date`
+   - `period_end_date` = next period's `starting_date` minus 1 day (using SQL `LEAD()`)
+   - Assign `fiscal_year` (e.g. `FY2026` for `2025-07-01` → `2026-06-30`) and `period_number` (`1` to `12`).
+4. **`stg_d365_general_ledger_entries`** — clean column names and types (`gl_entry_id`, `account_number`, `posting_date`, `debit_amount`, `credit_amount`, `net_amount = debit_amount - credit_amount`, `description`, `dimension_set_lines`, `last_modified_at`).
+   - **Deduplication safety:** already deduped by `id` in Airbyte `append_dedup`, confirmed unique in Phase 1.
+5. **`stg_d365_gl_dimensions`** — unpack the nested `DIMENSIONSETLINES` JSON array using Snowflake's `LATERAL FLATTEN(input => dimension_set_lines)` and pivot into **1 clean row per `gl_entry_id`**:
+   - `entity_code` & `entity_name` (e.g. `BBSC` / `Blackmans Bay Shopping Centre`)
+   - `department_code` & `department_name`
+   - `project_code` & `project_name`
+   - `year_code` *(if present)*
+   - *(This works **without** `dimensionValues` because `valueDisplayName` is already inside `DIMENSIONSETLINES`!)*
+
+#### Layer 2 — Intermediate (join everything into 1 clean fact table)
+
+- **`int_d365_gl_enriched`** — **one row per GL transaction**, joining:
+  - `stg_d365_general_ledger_entries`
+  - `LEFT JOIN stg_d365_gl_dimensions` on `gl_entry_id`
+  - `LEFT JOIN stg_d365_accounts` on `account_number` (filter `is_posting_account = true` for financial totals)
+  - `LEFT JOIN stg_d365_accounting_periods` where `posting_date BETWEEN period_start_date AND period_end_date`
+  - `LEFT JOIN stg_d365_companies` on `company_id`
+- **Important date rule (from Phase 1):** keep a flag `is_future_entry = (posting_date > CURRENT_DATE())` — rows exist up to `2027-05-01`, so report tables **must** filter `posting_date <= period_end_date` so future-dated entries are never mixed into current-period totals.
+
+#### Layer 3 — Expected Output Tables After Phase 3
+
+##### Output Table 1: `mart_d365_pnl_monthly` (Profit & Loss — Actuals)
+- **What goes in:** `int_d365_gl_enriched` filtered to P&L categories (`Income`, `Cost of Goods Sold`, `Expense`) and `is_posting_account = true` and `posting_date <= period_end_date`.
+- **Grain (1 row per):** fiscal period × entity × department × project × account.
+- **How totals are calculated:**
+  - `mtd_actual` = `SUM(amount)` for that exact fiscal month (`period_start_date` → `period_end_date`).
+  - `ytd_actual` = running `SUM(mtd_actual)` from period 1 of that `fiscal_year` up to that period.
+  - `pct_of_sales` = `actual / total_sales_excl_misc_and_interest` *(once Finance confirms which exact 5-digit codes are Sales vs Misc/Interest)*.
+
+| Example Column | Example Value | Ready in Phase 3? |
+|---|---|---|
+| `fiscal_year` | `FY2026` | Yes |
+| `period_name` / `period_end_date` | `Dec 2026` / `2026-12-31` | Yes |
+| `entity_code` / `entity_name` | `BBSC` / `Blackmans Bay Shopping Centre` | Yes |
+| `department_code` / `department_name` | `DEPT01` / *(from `valueDisplayName`)* | Yes |
+| `project_code` / `project_name` | `PROJ01` / *(from `valueDisplayName`)* | Yes |
+| `account_number` / `account_name` | `40100` / `Sales Revenue` | Yes |
+| `account_category` | `Income` | Yes |
+| `report_row` *(P&L line, e.g. Revenue, COGS, Wages)* | *(maps from Finance sheet)* | **Waiting on Finance mapping** |
+| `mtd_actual` | `125,400.00` | Yes |
+| `ytd_actual` | `780,250.00` | Yes |
+| `mtd_prior_year` / `ytd_prior_year` | `NULL` *(no FY2025 in BC yet)* | **Waiting on FY2025 history** |
+| `mtd_budget` / `ytd_budget` | `NULL` *(no Budget in API v2.0)* | **Waiting on Budget source** |
+| `mtd_variance` / `ytd_variance` | *(computed once budget/prior year exist)* | **Phase 4** |
+
+##### Output Table 2: `mart_d365_balance_sheet` (Balance Sheet — Actuals)
+- **What goes in:** `int_d365_gl_enriched` filtered to Balance Sheet categories (`Assets`, `Liabilities`, `Equity`) and `is_posting_account = true`.
+- **Grain (1 row per):** period end date × entity × account *(and optionally department/project)*.
+- **How totals are calculated:**
+  - `balance_amount` = **cumulative running total** of all GL entries with `posting_date <= period_end_date` *(crucial: never includes future-dated rows after `period_end_date`)*.
+
+| Example Column | Example Value | Ready in Phase 3? |
+|---|---|---|
+| `fiscal_year` | `FY2026` | Yes |
+| `period_end_date` | `2026-12-31` | Yes |
+| `entity_code` / `entity_name` | `BBSC` / `Blackmans Bay Shopping Centre` | Yes |
+| `account_number` / `account_name` | `10100` / `Cash at Bank` | Yes |
+| `account_category` | `Assets` | Yes |
+| `report_row` *(BS line from Finance)* | *(maps from Finance sheet)* | **Waiting on Finance mapping** |
+| `current_period_balance` | `450,120.00` | Yes |
+| `prior_year_balance` | `NULL` *(no FY2025 in BC yet)* | **Waiting on FY2025 history** |
+
+---
+
+### 3. What Changes in Phase 4 (Zero Rework Needed)
+
+When the missing pieces arrive, we just **plug them into** these exact tables:
+1. **Finance 5-digit account mapping CSV** → `LEFT JOIN` to fill `report_row` (rolling multiple codes into EBITDA → EBIT → Profit After Tax → Retained Income).
+2. **Budget source** → `LEFT JOIN` to fill `mtd_budget`, `ytd_budget`, and variance columns.
+3. **FY2025 historical data** (if Finance provides it) → automatically fills `mtd_prior_year`, `ytd_prior_year`, and `prior_year_balance`.
+4. **Sign convention check:** Verify with Finance/reconciliation sheet whether Revenue/Liabilities/Equity should be flipped (`* -1`) so reports show positive numbers (in accounting GLs, credits are often negative!).
