@@ -303,3 +303,27 @@ connection:
     - When `true` (one-time backfill): `lookback_window` = `P5Y` (or `P100Y`) so Airbyte re-reads full history and `append_dedup` on `id` updates rows with zero duplicates.
     - Remember to flip the flag back to `false` after the backfill run completes.
   - Scope: per-entity (`gl_replay_history` / `<table_name>_replay_history`), not a global flag across all incremental streams.
+
+### Implemented Replay-History Flag & Current Airflow Variables (2026-12-28)
+
+- **Implemented (2 files only — no changes to `tasks/airbyte.py` or `connectors/d365.py`):**
+  - `airbyte/d365_bc_dynamic_manifest.yaml`: added `is_client_side_incremental: false`, dynamic per-entity `lookback_window` (`{{ 'P5Y' if config.get('<table_name>_replay_history', false) else 'PT0S' }}`), and `general_ledger_entries_replay_history` (boolean, default `false`) to `spec`.
+  - `iris_ingestion_dags/config/airflow_variables/banjos_d365_to_snowflake.yml`: added `general_ledger_entries_replay_history: false` under `source.config`.
+  - *Why `P5Y` works:* Airbyte requires an ISO-8601 duration (not a date). Stepping back 5 years from `2026-12-24` reaches `2021-12-24`, which is earlier than `start_date` (`2023-01-01`), so it re-reads all rows since `start_date`.
+
+#### Current Airflow Variables Reference
+
+| Variable | Required in dev/stage? | Current value / key settings |
+|---|---|---|
+| `banjos_d365_to_snowflake` | **Yes** | `source.type: d365`, `source.name: d365_source_dev`, `source.definition_name: d365_source_dev`, `source.config.environment: Production`, **`source.config.general_ledger_entries_replay_history: false`** *(set `true` for one backfill run, then back to `false`)*, `destination.name: snowflake_destination_d365_dev`, `destination.config.host: JEZRWJE-QE23832.snowflakecomputing.com`, `destination.config.database: IRIS_BANJOS_DEV_DB`, `destination.config.schema: RAW_D365`, `destination.grant_select_to_roles: [DBT_ROLE]` |
+| `iris_environment` | Optional | Unset defaults to AWS Secrets Manager (only set to `dev` if explicitly overriding dbt/ingestion env) |
+| `iris_dev_secrets` | Optional (only if `iris_environment` = `dev`) | `source: aws` (local `dev.json` lines commented out as fallback) |
+
+#### Exact Steps to Backfill `DIMENSIONSETLINES` on All 280,581 GL Rows
+1. In **Airflow UI → Admin → Variables → `banjos_d365_to_snowflake`**, under `source.config` set:
+   ```yaml
+   general_ledger_entries_replay_history: true
+   ```
+2. Trigger `banjos_d365_to_snowflake_daily_ingestion` once and wait for `d365_gl.general_ledger_entries` to turn green.
+3. Verify `COUNT_IF(DIMENSIONSETLINES IS NOT NULL)` in `IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES`.
+4. Immediately set `general_ledger_entries_replay_history: false` back in `banjos_d365_to_snowflake` so tomorrow's daily run stays fast and incremental.
