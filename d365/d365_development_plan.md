@@ -180,3 +180,23 @@ Run these in Snowflake against `IRIS_BANJOS_DEV_DB.RAW_D365` after the DAG compl
    - If the Airbyte job finishes/fails/cancels without a table completing, that sensor fails immediately (`AirflowFailException`).
 5. **Pre-deploy safety check learned:**
    - Before tagging `D365-dev` for staging, we checked the latest staging tag (`0.2.02-stg`, `736d3ee`) and found 11 newer `dbt`/`rpt` commits. Merging `0.2.02-stg` into `D365-dev` first (`4ac6c50`, 0 conflicts, 217/217 tests passing) prevented CI's `aws s3 sync --delete` from reverting those commits on staging.
+
+### Phase 1 Verified Load Results & Date Findings (2026-12-28)
+
+| Table | Rows Loaded | Expected | Status |
+|---|---|---|---|
+| `COMPANIES` | `1` | `1` | Exact match |
+| `DIMENSIONS` | `4` | `4` | Exact match |
+| `GENERAL_LEDGER_ENTRIES` | `280,581` | `280,581` | Exact match (100% loaded, ~33 MB) |
+
+*(The 5 old Dec 1 prototype tables — `ACCOUNTS`, `CUSTOMERS`, `PURCHASE_INVOICES`, `SALES_INVOICES`, `VENDORS` — remain untouched at `2026-12-01` / 1 row each.)*
+
+**Recorded GL Dates:**
+- **Configured `start_date` (`d365.yml`):** `2023-01-01T00:00:00Z` *(filters on `lastModifiedDateTime`, NOT `postingDate` — keep as-is)*
+- **`LASTMODIFIEDDATETIME` range:** `2025-09-30 22:29:47 UTC` → `2026-12-24 01:05:40 UTC`
+- **`POSTINGDATE` range:** `2025-07-01` → `2027-05-01`
+- **Last extracted:** `2026-12-28 05:59:27 UTC`
+
+**Key Data Inferences for Lead / Phase 3:**
+1. **Only FY2026 onward is in Business Central:** `MIN(POSTINGDATE)` is **`2025-07-01`** (start of the Australian FY2026 financial year). There is **no prior-year (`FY2025`) GL data** in BC right now — confirm with Finance whether prior-year comparison numbers live in an older system or are not migrated yet.
+2. **Future-dated entries exist up to `2027-05-01`:** Today is `2026-12-28`, yet some GL rows already have a `POSTINGDATE` in **2027** (up to `2027-05-01`, e.g. scheduled/prepaid/recurring accounting entries). When calculating today's MTD / YTD / Balance Sheet totals in Phase 3, our SQL must filter `POSTINGDATE <= period_end` so those future entries are **not** counted in the current month or year.
