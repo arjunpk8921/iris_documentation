@@ -462,3 +462,78 @@ iris_dbt_dags/dbt-stag/models/
 > - Placeholders stay ready for Finance's 5-digit account mapping (`report_row`), Budget source, and FY2025 prior-year history whenever those arrive.
 >
 > Please let me know if this plan looks good before I start building the dbt models."
+
+---
+
+### Exact Joins & Calculations for the 2 Report Fact Tables
+
+*(Note: exact raw column names/casing in `RAW_D365` will be verified with `DESCRIBE TABLE` in Phase 3 Step 1 before writing the SQL.)*
+
+#### A. `fact_d365_pnl_month` (Profit & Loss — 1 row per fiscal month × entity × department × project × account)
+
+**Tables joined & columns used:**
+1. **`stg_d365_general_ledger_entries`** *(base table — the actual money)*
+   - Columns: `gl_entry_id`, `account_number`, `posting_date`, `debit_amount`, `credit_amount`, `dimension_set_lines`, `last_modified_at`, audit columns (`_airbyte_extracted_at`, `_airbyte_raw_id`).
+2. **`LEFT JOIN int_d365_gl_dimension_lines`** ON `gl_entry_id` *(unpacked from `DIMENSIONSETLINES` JSON)*
+   - Columns: `entity_code`, `entity_name`, `department_code`, `department_name`, `project_code`, `project_name`, `year_code`.
+3. **`INNER JOIN stg_d365_accounts`** ON `account_number`
+   - Columns: `account_id`, `account_name`, `account_category`, `account_type`, `is_posting_account`.
+4. **`INNER JOIN int_d365_accounting_periods`** ON `posting_date BETWEEN period_start_date AND period_end_date`
+   - Columns: `fiscal_year`, `period_number`, `period_name`, `period_start_date`, `period_end_date`.
+5. **`LEFT JOIN stg_d365_companies`** ON `company_id`
+   - Columns: `company_id`, `company_name`.
+
+**Filters applied:**
+- `is_posting_account = true` *(excludes `Begin-Total` heading/subtotal rows so nothing is double-counted)*
+- `account_category IN ('Income', 'Cost of Goods Sold', 'Expense')` *(P&L accounts only — excludes Assets, Liabilities, Equity)*
+- `posting_date <= period_end_date` *(never mixes future-dated 2027 entries into an earlier month)*
+
+**Calculations (step by step):**
+1. **`net_amount`** = `debit_amount - credit_amount` *(confirm sign convention with Finance: for `Income`, credits are normally negative in GLs, so we may flip `* -1` to show positive revenue).*
+2. **`mtd_actual`** = `SUM(net_amount)` grouped by `(company_id, fiscal_year, period_number, period_end_date, entity_code, department_code, project_code, account_number)`.
+3. **`ytd_actual`** = running sum from Period 1 of that fiscal year up to the current period:
+   ```sql
+   SUM(mtd_actual) OVER (
+     PARTITION BY company_id, fiscal_year, entity_code, department_code, project_code, account_number
+     ORDER BY period_number
+     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+   )
+   ```
+4. **Placeholders (`NULL` until Phase 4):**
+   - `report_row` ← join Finance's 5-digit account code mapping sheet on `account_number`.
+   - `mtd_prior_year` / `ytd_prior_year` ← self-join same month/dimensions for `fiscal_year - 1` (once FY2025 history is available).
+   - `mtd_budget` / `ytd_budget` ← join Budget table on `(fiscal_year, period_number, entity_code, department_code, project_code, account_number)`.
+   - `variance` = `actual - budget` and `actual - prior_year`.
+   - `pct_of_sales` = `actual / total_sales_excl_misc_and_interest` (once Finance confirms which codes are Sales vs Misc/Interest).
+
+---
+
+#### B. `fact_d365_balance_sheet_period` (Balance Sheet — 1 row per period end × entity × account)
+
+**Tables joined & columns used:**
+1. **`stg_d365_general_ledger_entries`** *(base table)*
+   - Columns: `gl_entry_id`, `account_number`, `posting_date`, `debit_amount`, `credit_amount`, audit columns.
+2. **`LEFT JOIN int_d365_gl_dimension_lines`** ON `gl_entry_id`
+   - Columns: `entity_code`, `entity_name` *(optionally `department_code`, `project_code` if Balance Sheet needs them)*.
+3. **`INNER JOIN stg_d365_accounts`** ON `account_number`
+   - Columns: `account_id`, `account_name`, `account_category`, `account_type`, `is_posting_account`.
+4. **`CROSS/RANGE JOIN int_d365_accounting_periods`** ON `posting_date <= period_end_date` *(every GL entry posted on or before that period's end date counts in that period's balance!)*
+   - Columns: `fiscal_year`, `period_number`, `period_name`, `period_end_date`.
+5. **`LEFT JOIN stg_d365_companies`** ON `company_id`
+   - Columns: `company_id`, `company_name`.
+
+**Filters applied:**
+- `is_posting_account = true` *(excludes `Begin-Total` heading rows)*
+- `account_category IN ('Assets', 'Liabilities', 'Equity')` *(Balance Sheet accounts only — excludes P&L)*
+- **`posting_date <= period_end_date`** *(critical: excludes future-dated rows up to `2027-05-01` from earlier period ends!)*
+
+**Calculations (step by step):**
+1. **`net_amount`** = `debit_amount - credit_amount` *(confirm sign convention with Finance: Assets are normally positive debits; Liabilities & Equity are normally negative credits, often multiplied by `-1` for display).*
+2. **`current_period_balance`** = **cumulative running total** of all GL rows posted on or before `period_end_date`:
+   ```sql
+   SUM(net_amount)  -- grouped by (company_id, fiscal_year, period_end_date, entity_code, account_number)
+   -- where posting_date <= period_end_date
+   ```
+3. **Placeholders (`NULL` until Phase 4):**
+   - `report_row` ← join Finance's 5-digit account mapping sheet on `account_number`.
+   - `prior_year_balance` ← self-join the same `period_number` and `account_number` for `fiscal_year - 1` (once FY2025 history is available).
