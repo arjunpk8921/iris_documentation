@@ -137,7 +137,8 @@ Run these in Snowflake against `IRIS_BANJOS_DEV_DB.RAW_D365` after the DAG compl
    - Spot-check `dimensionSetLines` parsing (entity, department, project codes).
 2. Build initial staging/intermediate models using what we have:
    - **MTD actuals** and **YTD actuals** (using `accountingPeriods` for real fiscal boundaries).
-   - **Prior-year actuals** and year-over-year variance.
+   - **Prior-year actuals** and year-over-year variance. *(Note from Phase 1: `MIN(POSTINGDATE)` is `2025-07-01`, so FY2025 prior-year data is not in BC yet — confirm with Finance.)*
+   - **Exclude future-dated entries:** Always filter `POSTINGDATE <= period_end` *(Note from Phase 1: rows exist up to `2027-05-01`, so unfiltered sums would include future months in current totals).*
    - **Balance sheet running totals** by account and category (using `accounts`).
    - **Dimension breakdowns** using codes (`DEPARTMENT`, `ENTITY`, `PROJECT`).
 3. Cross-check totals against the separate reconciliation data already shared by the lead.
