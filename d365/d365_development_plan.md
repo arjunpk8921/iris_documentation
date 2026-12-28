@@ -55,6 +55,58 @@ Two accounting reports for **Saxby Group** (1 company in Business Central):
    - `publish_ingestion_asset` succeeds (dbt does not wait on it yet because `schedules_dbt: false`).
    - Snowflake `RAW_D365` contains proper flattened rows (one row per record, not one row per API response).
 
+### Snowflake Verification Checklist & SQL (End of Phase 1)
+
+Run these in Snowflake against `IRIS_BANJOS_DEV_DB.RAW_D365` after the DAG completes:
+
+1. **Check tables exist:**
+   ```sql
+   SHOW TABLES IN SCHEMA IRIS_BANJOS_DEV_DB.RAW_D365;
+   ```
+   *(Expect `COMPANIES`, `DIMENSIONS`, and `GENERAL_LEDGER_ENTRIES` — note that old prototype tables like `ACCOUNTS`, `CUSTOMERS`, `VENDORS`, `SALES_INVOICES`, `PURCHASE_INVOICES` are untouched until Phase 2 or dropped manually.)*
+
+2. **Check row counts match Business Central:**
+   ```sql
+   SELECT 'COMPANIES' AS table_name, COUNT(*) AS row_count FROM IRIS_BANJOS_DEV_DB.RAW_D365.COMPANIES
+   UNION ALL
+   SELECT 'DIMENSIONS', COUNT(*) FROM IRIS_BANJOS_DEV_DB.RAW_D365.DIMENSIONS
+   UNION ALL
+   SELECT 'GENERAL_LEDGER_ENTRIES', COUNT(*) FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+   ```
+   *(Expected roughly: `COMPANIES` = `1`, `DIMENSIONS` = `4`, `GENERAL_LEDGER_ENTRIES` = up to `280,581`.)*
+
+3. **Confirm rows are flattened (NOT the old `{@ODATA.CONTEXT, VALUE}` single-row envelope):**
+   ```sql
+   SELECT * FROM IRIS_BANJOS_DEV_DB.RAW_D365.COMPANIES LIMIT 5;
+   SELECT * FROM IRIS_BANJOS_DEV_DB.RAW_D365.DIMENSIONS LIMIT 10;
+   SELECT * FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES LIMIT 10;
+   ```
+   *(Check that columns are real Business Central fields like `ID`, `NAME`, `CODE`, `DISPLAY_NAME`, `LAST_MODIFIED_DATE_TIME`, plus `_AIRBYTE_*` metadata — NOT a single `VALUE` array column.)*
+
+4. **Check GL date range and freshness (`start_date: 2023-01-01`):**
+   ```sql
+   SELECT
+     MIN("lastModifiedDateTime") AS min_modified,
+     MAX("lastModifiedDateTime") AS max_modified,
+     MAX(_AIRBYTE_EXTRACTED_AT) AS last_extracted
+   FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+   ```
+   *(Adjust column casing if Snowflake created unquoted uppercase column names — check with `DESCRIBE TABLE`.)*
+
+5. **Check no duplicate `ID`s after `append_dedup`:**
+   ```sql
+   SELECT COUNT(*) AS total_rows, COUNT(DISTINCT ID) AS distinct_ids
+   FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+   ```
+   *(Both numbers should match.)*
+
+6. **Confirm `DBT_ROLE` has `SELECT` grants (from `grant_select_to_roles`):**
+   ```sql
+   SHOW GRANTS ON TABLE IRIS_BANJOS_DEV_DB.RAW_D365.COMPANIES;
+   SHOW GRANTS ON TABLE IRIS_BANJOS_DEV_DB.RAW_D365.DIMENSIONS;
+   SHOW GRANTS ON TABLE IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES;
+   ```
+
 ---
 
 ## Phase 2 — Add the Remaining Ready Tables & Dimension Splits
