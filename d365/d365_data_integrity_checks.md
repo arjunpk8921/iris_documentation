@@ -178,14 +178,14 @@ FROM RAW_D365.GENERAL_LEDGER_ENTRIES;
 **Why:** Confirms the Stage DB rollout loaded the exact same data and totals as Dev DB. *(Replace `<STAGE_DB>` with the real stage DB name.)*
 
 ```sql
-SELECT 'DEV' AS env, COUNT(*) AS rows, ROUND(SUM(DEBITAMOUNT), 2) AS debits, ROUND(SUM(CREDITAMOUNT), 2) AS credits
+SELECT 'DEV' AS env, COUNT(*) AS row_count, ROUND(SUM(DEBITAMOUNT), 2) AS debits, ROUND(SUM(CREDITAMOUNT), 2) AS credits
 FROM IRIS_BANJOS_DEV_DB.RAW_D365.GENERAL_LEDGER_ENTRIES
 UNION ALL
 SELECT 'STAGE', COUNT(*), ROUND(SUM(DEBITAMOUNT), 2), ROUND(SUM(CREDITAMOUNT), 2)
 FROM <STAGE_DB>.RAW_D365.GENERAL_LEDGER_ENTRIES;
 ```
 
-**Pass criteria:** `rows`, `debits`, and `credits` match between `DEV` and `STAGE` (accounting for any new entries posted in BC between the two run times).
+**Pass criteria:** `row_count`, `debits`, and `credits` match between `DEV` and `STAGE` (accounting for any new entries posted in BC between the two run times).
 
 ---
 
