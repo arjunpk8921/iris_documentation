@@ -537,3 +537,41 @@ iris_dbt_dags/dbt-stag/models/
 3. **Placeholders (`NULL` until Phase 4):**
    - `report_row` ← join Finance's 5-digit account mapping sheet on `account_number`.
    - `prior_year_balance` ← self-join the same `period_number` and `account_number` for `fiscal_year - 1` (once FY2025 history is available).
+
+---
+
+## Stage DB Rollout Checklist (Phase 1 & Phase 2)
+
+**Zero code changes needed in git.** Leave the checked-in `banjos_d365_to_snowflake.yml` template as `_dev` (matching all 10 other `banjos_*_to_snowflake.yml` templates in this repo). Only update the **stage Airflow Variable `banjos_d365_to_snowflake`**.
+
+### 1. Stage Airflow Variable Changes (`Admin → Variables → banjos_d365_to_snowflake`)
+
+| Field | Dev value | Stage value |
+|---|---|---|
+| `source.name` | `d365_source_dev` | `d365_source_stg` *(required `_stg` convention for `*_STAGE_DB` / `*_STG_DB`)* |
+| `source.definition_name` | `d365_source_dev` | `d365_source_stg` |
+| `source.config.environment` | `Production` | `Production` *(unchanged)* |
+| `source.config.general_ledger_entries_replay_history` | `false` | `false` *(fresh connection automatically pulls all `280,581` rows with `DIMENSIONSETLINES` on run 1)* |
+| `destination.name` | `snowflake_destination_d365_dev` | `snowflake_destination_d365_stg` |
+| `destination.config.host` | `JEZRWJE-QE23832.snowflakecomputing.com` | *(confirm stage Snowflake host)* |
+| `destination.config.database` | `IRIS_BANJOS_DEV_DB` | `IRIS_BANJOS_STAGE_DB` *(confirm exact stage DB name)* |
+| `destination.config.schema` | `RAW_D365` | `RAW_D365` *(unchanged)* |
+| `destination.grant_select_to_roles` | `[DBT_ROLE]` | `[DBT_ROLE]` *(unchanged)* |
+| `airbyte.host` / `workspace_id` / `secret_name` | staging Airbyte & `iris-stg-airflow-mMKiJM` | *(confirm stage Airbyte workspace & secret ARN)* |
+
+### 2. Pre-Run Checks
+- Ensure `RAW_D365` schema exists in the stage DB (or `AIRBYTE_ROLE` has `CREATE SCHEMA` privilege).
+- Confirm AWS secret in stage has `D365_TENANT_ID`, `D365_CLIENT_ID`, `D365_CLIENT_SECRET`, `BANJOS_SNOWFLAKE_PRIVATE_KEY`, and Airbyte OAuth credentials.
+- Confirm `schedules_dbt: false` remains set in `d365.yml` so existing stage dbt DAGs are unaffected.
+- Confirm the deployed `-stg` tag is up to date with `0.2.02-stg` + `D365-dev` (`3c06360` or later). *(If `origin/production` moved again, merge it into `D365-dev` first!)*
+- No need to create `iris_dev_secrets` or `iris_environment` in stage — AWS Secrets Manager is already the default.
+
+### 3. Expected First Stage Run Results
+- `provision_connection` auto-creates/updates `d365_source_stg`, `snowflake_destination_d365_stg`, and both manual Airbyte connections (`master` and `gl`).
+- Expected row counts in `<STAGE_DB>.RAW_D365`:
+  - `COMPANIES`: `1`
+  - `DIMENSIONS`: `4`
+  - `ACCOUNTS`: `903`
+  - `ACCOUNTING_PERIODS`: `96`
+  - `GENERAL_LEDGER_ENTRIES`: `280,581` **with `DIMENSIONSETLINES` populated on run 1** *(no separate replay run needed; expect the first GL job to take longer due to `$expand=dimensionSetLines`)*
+- Verify `COUNT(*) = COUNT(DISTINCT ID)`, `MIN/MAX(POSTINGDATE)` (`2025-07-01` → `2027-05-01`), and `SHOW GRANTS` for `DBT_ROLE`.
