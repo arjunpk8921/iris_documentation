@@ -6,13 +6,34 @@ A plain-English testing guide for validating `RAW_D365` data in Snowflake. Each 
 
 ---
 
-## QA Test Levels (`UT`, `SIT`, `UAT`)
+## QA Test Levels (`UT`, `SIT`, `UAT`) — Explained Simply
 
-| Test Level | What it tests | Included checks |
-|---|---|---|
-| **UT (Unit Testing)** | Each piece in isolation (code + single-table self-checks) | Repo unit tests (`test_d365`, `test_airbyte`, `test_ingestion_dags`, `test_secrets` — 217+ tests) · **Set 2** (Uniqueness) · **Set 3** (Double-Entry Balance) · **Set 6** (Nulls & Date Bounds) |
-| **SIT (System Integration Testing)** | End-to-end connected flow (BC API → Airbyte → Airflow → Snowflake → `DBT_ROLE` grants) | `provision_connection` + parallel syncs + sensors + grants + `publish_ingestion_asset` · **Set 1** (Snowflake vs BC API counts) · **Set 4** (GL vs `ACCOUNTS`) · **Set 5** (`DIMENSIONSETLINES` vs `DIMENSIONS`) · **Set 7** (Dev DB vs Stage DB parity) · Incremental re-run check (`replay_history: false`, zero duplicates) |
-| **UAT / Reconciliation** | Business sign-off against official Business Central reports | **Set 8** (Snowflake GL vs Lead's `trialBalances` / `balanceSheets` / `incomeStatements` exports) |
+### 1. UT — Unit Testing *(checking one small piece at a time)*
+- **What it means:** Test each file, script, or single table **by itself** before connecting anything else.
+- **When we run it:** On every code change (Python) and right after each table loads into Snowflake.
+- **What we check:**
+  - **Code unit tests** (`tests/test_d365.py`, `test_airbyte.py`, `test_ingestion_dags.py`, `test_secrets.py` — 217+ tests passing): checks YAML parsing, DAG task wiring, `expand` parameter, `schedules_dbt`, `grant_select_to_roles`, and AWS secret fallback.
+  - **Set 2 — Uniqueness:** No table has duplicate `ID` rows.
+  - **Set 3 — Double-Entry Balance:** Total debits minus total credits in `GENERAL_LEDGER_ENTRIES` equals `0.00`.
+  - **Set 6 — Nulls & Date Bounds:** No empty `ID`, `POSTINGDATE`, or `ACCOUNTNUMBER`; record `MIN(POSTINGDATE)` (`2025-07-01`) and `MAX(POSTINGDATE)` (`2027-05-01`).
+
+### 2. SIT — System Integration Testing *(checking all systems working together)*
+- **What it means:** Test the **whole connected pipeline** end to end — `Business Central API → Airbyte → Airflow → Snowflake → DBT_ROLE grants` — to make sure every handoff works.
+- **When we run it:** When deploying to Dev DB and again when deploying to Stage DB.
+- **What we check:**
+  - **Airflow + Airbyte run:** `provision_connection` uploads `d365_bc_dynamic_manifest.yaml` automatically, `$metadata` succeeds, `d365_master.sync` and `d365_gl.sync` start in parallel, all table sensors turn green, `grant_select_to_roles` gives `DBT_ROLE` `SELECT` access, and `publish_ingestion_asset` succeeds without triggering dbt (`schedules_dbt: false`).
+  - **Set 1 — Completeness (Snowflake vs BC API):** Exact row counts match Business Central (`1`, `4`, `903`, `96`, `280,581`).
+  - **Set 4 — Referential Integrity (GL vs `ACCOUNTS`):** Every GL entry matches a real `Posting` account (zero orphan or `Begin-Total` heading rows).
+  - **Set 5 — `DIMENSIONSETLINES` (GL JSON vs `DIMENSIONS`):** Entity, department, and project tags and `valueDisplayName` are filled in cleanly.
+  - **Set 7 — Dev DB vs Stage DB parity:** Row counts, total debits, and total credits match between `IRIS_BANJOS_DEV_DB` and `<STAGE_DB>`.
+  - **Incremental re-run check:** With `general_ledger_entries_replay_history: false`, the next scheduled/manual run finishes quickly and adds zero duplicate rows.
+
+### 3. UAT / Reconciliation — User Acceptance Testing *(checking with Business / Finance)*
+- **What it means:** Prove to the data lead and Finance team that our Snowflake numbers match **Business Central's official reports** to the exact cent.
+- **When we run it:** Before signing off the data for P&L and Balance Sheet reporting.
+- **What we check:**
+  - **Set 8 — Financial Reconciliation (Snowflake GL vs Lead's BC exports):** Compare net balance per account up to a closed period end date against the separate **`trialBalances`**, **`balanceSheets`**, and **`incomeStatements`** exports shared by the lead.
+  - Confirm sign convention (whether revenue/liabilities/equity should be flipped `* -1` for display).
 
 ---
 
