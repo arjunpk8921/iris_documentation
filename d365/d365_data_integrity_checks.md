@@ -6,6 +6,16 @@ A plain-English testing guide for validating `RAW_D365` data in Snowflake. Each 
 
 ---
 
+## QA Test Levels (`UT`, `SIT`, `UAT`)
+
+| Test Level | What it tests | Included checks |
+|---|---|---|
+| **UT (Unit Testing)** | Each piece in isolation (code + single-table self-checks) | Repo unit tests (`test_d365`, `test_airbyte`, `test_ingestion_dags`, `test_secrets` — 217+ tests) · **Set 2** (Uniqueness) · **Set 3** (Double-Entry Balance) · **Set 6** (Nulls & Date Bounds) |
+| **SIT (System Integration Testing)** | End-to-end connected flow (BC API → Airbyte → Airflow → Snowflake → `DBT_ROLE` grants) | `provision_connection` + parallel syncs + sensors + grants + `publish_ingestion_asset` · **Set 1** (Snowflake vs BC API counts) · **Set 4** (GL vs `ACCOUNTS`) · **Set 5** (`DIMENSIONSETLINES` vs `DIMENSIONS`) · **Set 7** (Dev DB vs Stage DB parity) · Incremental re-run check (`replay_history: false`, zero duplicates) |
+| **UAT / Reconciliation** | Business sign-off against official Business Central reports | **Set 8** (Snowflake GL vs Lead's `trialBalances` / `balanceSheets` / `incomeStatements` exports) |
+
+---
+
 ## Overview — What Each Test Set Compares Against
 
 | Test Set | Compares... | Purpose |
