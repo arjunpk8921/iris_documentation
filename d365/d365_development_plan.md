@@ -575,3 +575,17 @@ iris_dbt_dags/dbt-stag/models/
   - `ACCOUNTING_PERIODS`: `96`
   - `GENERAL_LEDGER_ENTRIES`: `280,581` **with `DIMENSIONSETLINES` populated on run 1** *(no separate replay run needed; expect the first GL job to take longer due to `$expand=dimensionSetLines`)*
 - Verify `COUNT(*) = COUNT(DISTINCT ID)`, `MIN/MAX(POSTINGDATE)` (`2025-07-01` → `2027-05-01`), and `SHOW GRANTS` for `DBT_ROLE`.
+
+---
+
+## Change Log (Small Fixes & Tuning)
+
+Use this table going forward to track small, targeted tweaks for future reference:
+
+| Date | Change | File(s) | Why | Tradeoff / Note | Status |
+|---|---|---|---|---|---|
+| 2026-12-28 | Moved GL `start_date` to `2023-01-01T00:00:00Z` | `d365.yml` | Old `2025-12-01` missed ~42,262 rows back to `2025-09-30` | Only used on first run / reset; all `280,581` rows now loaded | Done (`88be250`) |
+| 2026-12-28 | Aligned `destination.name` (`_dev`) and host (`JEZRWJE-QE23832`) | `banjos_d365_to_snowflake.yml` | Match all 6 other `banjos_rest_api_*` configs | — | Done (`3718610`) |
+| 2026-12-28 | Defaulted `iris_dev_secrets.yml` template to `source: aws` | `iris_dev_secrets.yml`, `test_secrets.py` | Dev now uses AWS Secrets Manager too | Local `dev.json` kept commented out | Done (`bde6fd9`) |
+| 2026-12-28 | Added per-entity `<table_name>_replay_history` flag (`P5Y`/`PT0S`) | `d365_bc_dynamic_manifest.yaml`, `banjos_d365_to_snowflake.yml` | Backfill `DIMENSIONSETLINES` without touching `tasks/airbyte.py` | Flip back to `false` after backfill | Done (`3c06360`) |
+| 2026-12-29 | Set `sync.priority_weight = 10` for `master` group | `ingestion_dags.py` | Prefer triggering fast `master` job ahead of `gl` while keeping parallel execution | Won't guarantee ordering when both start in the same scheduler tick (Airbyte worker queue race) | Applied (pending commit/test) |
